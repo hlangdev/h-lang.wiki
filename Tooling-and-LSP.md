@@ -1,45 +1,92 @@
 # Tooling and LSP
 
-The **H** toolchain ships with the `hlc` compiler CLI (including a built-in test runner and DWARF debug support), a canonical source formatter (`hlfmt`), a zero-LLVM semantic Language Server Protocol server (`hl-lsp`), a C++ binding generator (`hl-bindgen-cpp`), a standalone install script (`scripts/install.sh`), and VS Code / Neovim editor integrations under `editors/`.
+The **H** toolchain ships with the `hlc` compiler CLI (including a built-in test runner, DWARF debug support, LLVM and C backends via `--backend <llvm|c>`, `--emit-c-header`, `--freestanding`, `--mcp`, and SHA-256 + Ed25519 proof certificates), a canonical source formatter (`hlfmt`), a zero-LLVM semantic Language Server Protocol server (`hl-lsp`), a projectional AST editor (`hlproj`), a package manager (`hlpkg`), a C++ binding generator (`hl-bindgen-cpp`), a V binding generator (`hl-bindgen-v`), two standalone H applications (`hlcheck` and `hlrun`), a standalone install script (`scripts/install.sh`), and 11 editor integrations under `editors/`.
 
 ---
 
 ## 1. `hlc` Compiler CLI
 
 ```text
-Usage: hlc [build|run|test] [file.hl|dir] [-g] [-c] [-o <out>] [-O0|-O1|-O2|-O3]
-           [-I <dir>] [--emit-llvm] [--run] [-l<lib>] [-L<dir>] [<extra.o>] [--runtime <path>]
+Usage: hlc [build|run|test|check|cert-keygen|verify-cert] [file.hln|dir|cert.hlcert.json]
+           [--mcp] [--mcp-root <dir>] [--mcp-allow-exec] [--emit-cert <path.hlcert.json>]
+           [--cert-key <seed.key|hex>] [--pubkey <key.pub|hex>] [--require-sig]
+           [--artifact <bin>] [--backend <llvm|c>] [--cfg <flag>] [--locked] [--offline]
+           [--strict-memory] [-g] [-c] [--shared] [--static-lib] [--no-gc] [--freestanding]
+           [--mem-profile] [--mem-trace] [--incremental] [--no-cache] [--clean-cache]
+           [--cache-dir <dir>] [--def <file.def>] [-o <out>] [-O0|-O1|-O2|-O3] [-I <dir>]
+           [--target <triple>] [--cpu <name>] [--pic|--no-pic|--reloc <mode>]
+           [--visibility <viz>] [--symbol-prefix <pfx>] [--linker <gnu|msvc>] [--cc <bin>]
+           [--sysroot <dir>] [--emit-llvm] [--emit-c] [--emit-c-header <path>] [--run]
+           [-V|--version] [-l<lib>] [-L<dir>] [<extra.o|.obj|.s|.S|.a|.lib>] [--runtime <path>]
+Experimental flags (opt-in, off by default): --incremental (or HL_INCREMENTAL=1), --cache-dir <dir>, --no-cache, --clean-cache
 ```
 
 ### Subcommands
 
 | Subcommand | Behavior |
 | :--- | :--- |
-| `build` (default) | Compiles input `.hl` file, directory (`<dir>/main.hl`), or `h.toml` project into a native executable |
+| `build` (default) | Compiles input `.hln` file, directory (`<dir>/main.hln`), or `h.toml` project into a native executable |
 | `run` (or `--run` / `-r`) | Compiles to a temporary binary (or `-o <out>`), executes it, deletes the temporary binary, and propagates its exit code |
-| `test` | Discovers `*_test.hl` files and `def test_*()` functions, compiles and runs a native test harness with `std/test` |
+| `test` | Discovers `*_test.hln` files and `def test_*()` functions, compiles and runs a native test harness with `std/test` |
+| `check` (or `--check`) | Runs module loading, parsing, typechecking, `@[nogc]`, lexical `with_arena` region checks, `static_assert`, and `match` exhaustiveness without emitting code (supports `--emit-cert`) |
+| `cert-keygen` (or `--cert-keygen`) | Generates an Ed25519 keypair (`<prefix>.key` private 32-byte seed and `<prefix>.pub` public key via `-o <prefix>` or positional `<prefix>`) |
+| `verify-cert` (or `--verify-cert`) | Verifies a `.hlcert.json` certificate's SHA-256, optional/required Ed25519 signature, transitive source/lockfile Merkle hashes, optional artifact hash, and replayed frontend obligations |
 
 ### Flags
 
 | Flag | Description |
 | :--- | :--- |
-| `-o <path>` | Output executable or object file path (defaults to stripping `.hl` from entry path, or `name` from `h.toml`) |
-| `-c` | Emit a native object file (`.o`) without invoking the linker (used to compile `runtime/hl_runtime.hl`) |
-| `-g` | Emit DWARF v4 debug info via LLVM `DIBuilder` and pass `-g` to `gcc`; defaults optimization level to `-O0` (skipping `LLVMRunPasses`) unless `-O*` is explicitly supplied |
+| `--mcp` | Starts the built-in JSON-RPC 2.0 Model Context Protocol (MCP) server over stdio |
+| `--mcp-root <dir>` | Confines `--mcp` file, output, key, and project path operations strictly inside `<dir>` (canonicalized via `realpath`) |
+| `--mcp-allow-exec` | Enables the `hl_run_tests` MCP tool (target execution is disabled by default) |
+| `--emit-cert <path.hlcert.json>` | Writes a `hlc.proof_certificate.v1` JSON certificate attesting frontend static safety, region non-escape, `static_assert`, and C-ABI layouts |
+| `--cert-key <seed.key\|hex>` | Signs `--emit-cert` output with an Ed25519 private seed file or 64-char hex seed (falls back to `$HLC_CERT_KEY`) |
+| `--pubkey <key.pub\|hex>` | Pins the expected Ed25519 public key file or 64-char hex key during `verify-cert` (falls back to `$HLC_CERT_PUBKEY`) |
+| `--require-sig` | Fails `verify-cert` if the certificate is unsigned (requires `--pubkey` or `$HLC_CERT_PUBKEY`) |
+| `--artifact <bin>` | Overrides the compiled artifact path hashed by `verify-cert` against `artifact.sha256` |
+| `--backend <llvm\|c>` | Selects backend (`llvm` by default, or `c` when built with `NO_LLVM=1` / `--cfg no_llvm`) |
+| `--cfg <flag>` | Enables a custom `@[cfg(<flag>)]` conditional compilation flag |
+| `--locked`, `--offline` | Enforces `h.lock` SHA-256 verification / uses cached dependencies in `$H_PKG_CACHE` without network fetches |
+| `--strict-memory` | Requires every dependency of a `nogc` or `freestanding` `h.toml` project to declare an explicit compatible memory model |
+| `-o <path>` | Output executable, object, or IR path (defaults to stripping `.hln` from entry path, appending `.exe` on Windows targets, or using `name` from `h.toml`) |
+| `-c` | Emit a native object file (`.o` / `.obj`) without invoking the linker |
+| `--shared` | Emit and link a native shared library (`.so` on Linux/FreeBSD, `.dylib` on macOS, `.dll` on Windows; omits `main` entry trampoline and emits `llvm.global_ctors` only when non-constant global initializers exist) |
+| `--static-lib` | Emit and archive a native static library (`.a` via `ar` / MinGW `ar`, or `.lib` via `llvm-lib` / `lib.exe`), assembling any extra `.s` / `.S` files into the archive |
+| `--no-gc` | Enforce `@[nogc]` across all functions and globals, reject `class` and GC allocations, omit `runtime/hl_gc.hln`, synthesize internal bounds/slice/manual-heap/arena helpers on demand, and link `libhl_runtime_nogc.a` / `libhl_runtime_nogc_win.{a,lib}` (also settable via `nogc = true` in `h.toml`) |
+| `--freestanding` | Implies `--no-gc`, omits libc startup and runtime archives, rejects `with_arena`, `Heap.*`, and `puts`, lowers bounds/slice traps to `llvm.trap`, and automatically emits a weak hidden `_fltused` symbol on Windows targets (`x86_64`, `i686`, `aarch64`) when not defined by user code (also settable via `freestanding = true` in `h.toml`) |
+| `--mem-profile` | Instruments `with_arena` / `Heap` sites and enables `HlMemStats` reporting on exit (`atexit`), compatible with default GC and `--no-gc` (rejected with `--freestanding`; runtime toggle `HL_MEM_PROFILE=1`) |
+| `--mem-trace` | Implies `--mem-profile` and logs GC collections plus large (`>= 64 KiB` or 1 MiB boundary) arena/heap events to `stderr` (rejected with `--freestanding`; runtime toggle `HL_MEM_TRACE=1`) |
+| `--incremental` | Experimental opt-in (off by default; also `HL_INCREMENTAL=1`): caches compiled `.o`/`.obj` artifacts keyed by a 256-bit digest of the `hlc` executable, build flags, and all loaded module sources (skipped if any module source contains `"Embed."`) |
+| `--cache-dir <dir>` | Sets the `--incremental` object cache directory (defaults to `$HL_CACHE_DIR` or `<temp>/hlc-cache`) |
+| `--no-cache` | Disables `--incremental` caching even when `HL_INCREMENTAL=1` is set (also `HL_NO_CACHE=1`) |
+| `--clean-cache` | Deletes the resolved incremental cache directory before building (or exits `0` immediately when given no input) |
+| `--def <file.def>` | Pass a module-definition `.def` file to MinGW or MSVC/`lld-link` when linking Windows PE DLLs (for ordinal exports or symbol aliases) |
+| `-g` | Emit basic DWARF v4 debug info (compile unit, file/line tables, subprograms, and scalar/pointer locals) via LLVM `DIBuilder` and pass `-g` to the linker; defaults optimization level to `-O0` unless `-O*` is explicitly supplied |
 | `-O0`, `-O1`, `-O2`, `-O3` | Optimization level (default `-O2`, or `-O0` when `-g` is set without an explicit `-O*`). Runs LLVM's `LLVMRunPasses` with `default<O1>`, `default<O2>`, or `default<O3>` when `opt_level > 0`, and skips IR optimization passes at `-O0` |
+| `--target <triple>` | Target triple (e.g. `x86_64-pc-windows-gnu`, `x86_64-pc-windows-msvc`, `aarch64-linux-gnu`, `aarch64-apple-darwin`, `x86_64-unknown-freebsd`, `arm-none-eabi`) |
+| `--cpu <name>`, `-mcpu=<name>` | Target CPU passed to `LLVMCreateTargetMachine` |
+| `--pic`, `--no-pic`, `--reloc <mode>` | Overrides relocation model (`default`, `static`, `pic`, or `dynamic-no-pic`; aliases `-fPIC`, `-fno-pic`, `--static-reloc`) |
+| `--visibility <viz>`, `-fvisibility=<viz>` | Default ELF/Mach-O symbol visibility (`default`, `hidden`, or `protected`) |
+| `--symbol-prefix <pfx>` | Prefixes non-`extern`, non-`@[export]` symbols (except `main` / `__hl_user_main`) to avoid symbol clashes across linked H objects |
+| `--linker <gnu\|msvc>` | Selects linker driver (`gcc`/`clang`/MinGW vs `lld-link`/`link.exe`) |
+| `--cc <bin>` | Explicit C compiler/linker driver path |
+| `--sysroot <dir>`, `--sysroot=<dir>` | Passes `--sysroot` to GNU/Clang/cross compiler drivers |
 | `-I <dir>` / `-I<dir>` | Adds an extra module import search directory (repeatable) |
-| `--emit-llvm` | Verify the LLVM module and print textual LLVM IR to stdout without emitting an object file |
-| `--runtime <path>` | Explicit path to runtime object/archive. By default, `hlc` auto-detects `libhl_runtime_h.o` relative to `$H_HOME` / `/proc/self/exe` before falling back to `zig-out/lib/libhl_runtime.a` |
-| `-l<lib>`, `-L<dir>`, `-Wl,...`, `*.o`, `*.a` | Forwarded to the `gcc` link step (which always links `-lgc -lm -lpthread`) |
+| `--emit-llvm` | Verify the LLVM module and emit unoptimized LLVM IR (to `-o <path>` or stdout) without running `LLVMRunPasses` |
+| `--emit-c` | Emit a standalone ISO C11 snapshot of the checked compiler subset (used to regenerate `bootstrap/hlc_seed.c` and `bootstrap/hlc_seed_nollvm.c`; rejects `Simd[T, N]`, inline `asm`, `global_asm`, `naked` functions, cross-ABI `callconv`, hardware atomics, and runtime `Interface` dispatch) |
+| `--emit-c-header <path>` | Emit a C11 `.h` header matching emitted native object symbols (emits C `: width` / `: 0` bitfields; omits `priv` top-level items, payload enums, and `class`es) |
+| `--runtime <path>` | Explicit path to the runtime object/archive (`libhl_runtime_h.o` / `libhl_runtime_nogc.a` on POSIX, `libhl_runtime_win.{a,lib}` / `libhl_runtime_nogc_win.{a,lib}` on Windows) |
+| `-l<lib>`, `-L<dir>`, `-Wl,...`, `-T`, `-e`, `--entry`, `-static`, `-nostdlib`, `-pie`, `-no-pie`, `-m32`, `*.o`, `*.obj`, `*.a`, `*.lib`, `*.s`, `*.S` | Forwarded to the linker or archiver |
+| `-V`, `--version` | Print `hlc 0.5.0` and exit `0` |
 | `-h`, `--help` | Print usage text and exit `0` |
 
-### Portable Path Resolution (`H_HOME` & `/proc/self/exe`)
+### Portable Path Resolution (`H_HOME` & `os.exe_path()`)
 
-`hlc` works from any working directory by locating `std/` and `libhl_runtime_h.o` relative to its own executable path (`/proc/self/exe` -> `<exe_dir>/../share/h` for installed binaries, `<exe_dir>/../..` for repo builds), via the `$H_HOME` environment variable, or via `-I <dir>`.
+`hlc` works from any working directory by locating `std/` and runtime archives via `$H_HOME`, `os.exe_path()` (using OS-native executable path lookup on Linux, macOS, FreeBSD, and Windows: `<exe_dir>/../share/h` for installed binaries, `<exe_dir>/../..` for repo builds), or `-I <dir>`.
 
-### Frozen Bootstrap Seed CLI Note
+### Bootstrap C Seeds
 
-The frozen Zig bootstrap seed (`zig-out/bin/hlc`) implements only the minimal flag subset (`<file.hl>`, `run`, `-o`, `--runtime`, `--emit-llvm`, `-O0..-O3`, `-l`, `-L`) needed to compile `compiler/main.hl` once. All full CLI subcommands, `-g`, `-c`, `-I`, `h.toml` (`[dependencies]`), and new language features live exclusively in the self-hosted compiler (`hlc` / `hlc-pure`).
+`build/bin/hlc` is the self-hosted H compiler. `bootstrap/hlc_seed.c` and `bootstrap/hlc_seed_nollvm.c` exist only to build the first compiler on machines without `hlc` (including zero-LLVM builds with `NO_LLVM=1` / `--no-llvm`).
 
 ---
 
@@ -51,11 +98,11 @@ Passing `-g` activates `Codegen.enable_debug()`:
 - Creates a `DICompileUnit` (producer `"hlc"`) and a `DIFile` per loaded module.
 - Attaches a `DISubprogram` to every emitted H function and method.
 - Updates the builder's current `DILocation` (`LLVMSetCurrentDebugLocation2`) as statements are emitted.
-- Registers function parameters (`LLVMDIBuilderCreateParameterVariable`) and local variables (`LLVMDIBuilderCreateAutoVariable`) via `LLVMDIBuilderInsertDeclareRecordAtEnd`.
-- Defaults to `-O0` (skipping `LLVMRunPasses`) and passes `-g` to `gcc` when linking so `gdb` and `lldb` resolve source file names, line numbers, stack frames, and local values cleanly:
+- Registers function parameters (`LLVMDIBuilderCreateParameterVariable`) and local variables (`LLVMDIBuilderCreateAutoVariable`) via `LLVMDIBuilderInsertDeclareRecordAtEnd` (requires LLVM 19+). Currently emits basic scalar and pointer DWARF types (`I64`, `I32`, `U8`, `F64`, `Bool`, `Ptr`); composite struct/class DWARF types are not emitted yet.
+- Defaults to `-O0` (skipping `LLVMRunPasses`) and passes `-g` to `gcc` when linking so `gdb` and `lldb` resolve source file names, line numbers, stack frames, and basic local variables:
 
 ```bash
-hlc -g examples/chaining_fn.hl -o chaining_fn
+hlc -g examples/chaining_fn.hln -o chaining_fn
 gdb ./chaining_fn
 ```
 
@@ -66,61 +113,180 @@ gdb ./chaining_fn
 `hlc test [path]` automates unit testing:
 
 - Defaults to `tests` when `path` is omitted.
-- Accepts either a single `.hl` file or a directory containing `*_test.hl` files.
-- Parses each file with `Lexer` and `Parser` to collect all top-level functions matching `test_*` with zero parameters and zero type parameters.
+- Accepts either a single `.hln` file or a directory containing `*_test.hln` files.
+- Parses each file with `Lexer` and `Parser` to collect all top-level functions matching `test_*` with zero parameters, zero type parameters, and matching active `@[cfg(...)]` predicates (`--target` and `--cfg`).
 - Synthesizes a temporary H harness importing `std/test` and the test file, runs `TypeChecker` + `Codegen`, executes the compiled test binary, prints per-test `PASS` / `FAIL` and check counts, and exits `1` on failure.
 
 ```bash
 hlc test tests/
-hlc test tests/http_and_ergonomics_test.hl -g
+hlc test tests/http_and_ergonomics_test.hln -g
 ```
 
 ---
 
-## 4. Canonical Source Formatter (`hlfmt`)
+## 4. Built-in Compiler MCP Server (`hlc --mcp`)
 
-`tools/hlfmt.hl` (`hlfmt`) formats `.hl` source files according to canonical H style:
+`compiler/mcp.hln` and `compiler/mcp_json.hln` provide a built-in JSON-RPC 2.0 Model Context Protocol (MCP) server inside `hlc`. The stdio transport (`McpStdio`) auto-detects both `Content-Length` headers (bounded to `64 MiB`) and newline-delimited JSON, negotiates MCP protocol versions `2024-11-05`, `2025-03-26`, and `2025-06-18`, and exposes the `hlc://compiler/info` resource.
+
+```bash
+# Safe-by-default static/compile-only server confined to ./project
+hlc --mcp --mcp-root ./project
+
+# Opt in to executing unit tests via hl_run_tests
+hlc --mcp --mcp-root ./project --mcp-allow-exec
+```
+
+- **Path confinement (`--mcp-root <dir>`):** Every file path, `include_dirs` entry, output path, key file, and certificate `entry_path`/`artifact.path` is canonicalized (resolving existing ancestor directories via `realpath`) and rejected if it escapes `<dir>`.
+- **Safe-by-default execution policy:** Compiled user code is never executed unless `--mcp-allow-exec` is passed (`hl_build` runs `hlc build` without executing the target binary, and `hl_run_tests` is hidden from `tools/list` and rejected unless `--mcp-allow-exec` is active).
+
+| MCP Tool | Purpose |
+| :--- | :--- |
+| `hl_check` | In-memory parse, typecheck, `@[nogc]`, `static_assert`, and `Pass 2d` region escape diagnostics (supports unsaved `source_text` overlay) |
+| `hl_abi_layout` | Target-aware `struct`/`union`/`enum` byte sizes, alignments, bit/byte field offsets, and optional C11 header preview |
+| `hl_inspect_symbols` | Typed functions, methods, `@[nogc]` / `@[export]` status, and `Pass 2d` region escape summaries (`region_ret_param_mask`, `region_gc_param_mask`, `region_stores_escape`) |
+| `hl_emit_ir` | In-memory C11 (`format='c'`) or verified LLVM IR (`format='llvm'`), truncated to `max_bytes` (default `65536`) |
+| `hl_build` | Compiles a file or `h.toml` project (`-O0..3`, `-c`, `--shared`, `--static-lib`, `--no-gc`, `--freestanding`, `--target`) with optional `cert_out` / `cert_key` |
+| `hl_emit_cert` | Emits an on-disk or in-response `hlc.proof_certificate.v1` JSON certificate (requires on-disk `path`) |
+| `hl_verify_cert` | Independently verifies canonical SHA-256, optional/required Ed25519 signature, source Merkle hashes, artifact SHA-256, and replayed frontend obligations |
+| `hl_run_tests` | Runs `hlc test` on a test file or directory (advertised and permitted only when `--mcp-allow-exec` is enabled) |
+
+---
+
+## 5. Proof Certificates (`--emit-cert`, `hlc check`, `cert-keygen`, `verify-cert`)
+
+`compiler/cert.hln` and `compiler/ed25519.hln` generate and independently replay deterministic JSON proof certificates (schema `hlc.proof_certificate.v1`) bound with FIPS 180-4 SHA-256 and optional RFC 8032 Ed25519 signatures.
+
+```bash
+# 1. Generate an Ed25519 signing keypair (writes release.key and release.pub)
+hlc cert-keygen -o release
+
+# 2. Check or build while emitting a signed proof certificate
+hlc check --no-gc src/main.hln --emit-cert main.hlcert.json --cert-key release.key
+hlc build src/main.hln -o app --emit-cert app.hlcert.json --cert-key release.key
+
+# 3. Independently verify hashes, signature, artifact, and replayed obligations
+hlc verify-cert app.hlcert.json --pubkey release.pub --require-sig --artifact app
+```
+
+Environment variable fallbacks: `$HLC_CERT_KEY` supplies the private signing seed when `--cert-key` is omitted, and `$HLC_CERT_PUBKEY` supplies the trusted public key when `--pubkey` is omitted.
+
+### Certificate Schema & Verification Steps
+
+- **Recorded sections:** `schema`, `scope_statement`, `compiler` (version, backend, entry path, resolved target/ABI/flags/deps), `source_merkle` (sorted module paths, byte lengths, SHA-256 digests, optional `h.lock` SHA-256, and `merkle_root_sha256`), `artifact` (kind, path, bytes, SHA-256, or `check_only`), `obligations` (`type_and_nil_soundness`, `nogc_allocation_freedom`, `lexical_region_non_escape`, `pattern_and_type_well_foundedness`, `static_assertions`, `c_abi_layout_witnesses`), `certificate_sha256`, and optional `signature` (`ed25519-sha256` over `"hlc.proof_certificate.v1:<certificate_sha256>"`).
+- **Verification checks (`hlc verify-cert`):** Recomputes canonical `certificate_sha256`, verifies the Ed25519 signature (if present, or fails if `--require-sig` / `--pubkey` is given without a signature), re-hashes every referenced `.hln` module and `h.lock` on disk to verify `merkle_root_sha256`, hashes the compiled artifact (or `--artifact <bin>`) if present, and replays `ModuleLoader` + `TypeChecker` from scratch to confirm all proof obligations and C-ABI witnesses match.
+
+> **Documented Scope & Limits (`cert_scope_statement`):** Proof certificates certify static type soundness, non-null `T?` flow-narrowing, transitive `@[nogc]` allocation freedom, lexical `with_arena` region non-escape, `match` exhaustiveness, acyclic value types, compile-time `static_assert` witnesses, and target C-ABI layouts discharged by the `hlc` frontend verifier, bound via FIPS 180-4 SHA-256 and optional RFC 8032 Ed25519 signatures to the transitive `.hln` source graph and emitted artifact. They do **not** prove arbitrary functional postconditions or formal verification of backend machine-code generation.
+
+---
+
+## 6. Canonical Source Formatter (`hlfmt`)
+
+`tools/hlfmt.hln` (`hlfmt`) formats `.hln` source files according to canonical H style:
 
 ```bash
 # Format to stdout
-hlfmt examples/vec2.hl
+hlfmt examples/vec2.hln
 
 # Rewrite files in place
-hlfmt --write src/main.hl src/util.hl
+hlfmt --write src/main.hln src/util.hln
 
 # CI check mode (exits 1 if any file differs from canonical formatting)
-hlfmt --check compiler/*.hl std/*.hl
+hlfmt --check compiler/*.hln std/*.hln
 ```
 
 ### Formatting Rules
 
-- **Indentation:** 2 spaces per block level (`def`, `mut def`, `struct`, `class`, `enum`, `interface`, `if`/`elsif`/`else`, `unless`, `while`, `for`, `do ... end`).
+- **Indentation:** 2 spaces per block level (`def`, `priv def`, `mut def`, `@[...] def`, `struct`, `union`, `class`, `enum`, `interface`, `if`/`elsif`/`else`, `unless`, `while`, `for`, `do ... end`); bodyless `def` signatures inside `interface` stay unindented.
 - **`match` alignment:** `when` and `else` arms align with their enclosing `match`, while arm bodies indent one level deeper.
-- **Multi-line continuation:** Lines starting with `.` or `&.` indent one extra level; open parenthesized lists indent inner lines by current parenthesis nesting depth while closing `)` dedents cleanly.
-- **String/comment awareness:** Token scanning ignores keywords inside strings, character literals, and `#` comments, and preserves single-line closures (`fn(x: I64) -> I64 do x * 2 end`).
+- **Multi-line continuation:** Lines starting with `.` or `&.` indent one extra level, trailing `\` continuations indent the next line, and open `( ... )`, `[ ... ]`, or `{ ... }` groups indent inner lines by bracket nesting depth.
+- **String/comment awareness:** Token scanning ignores keywords inside strings, character literals, and `#` comments, preserves single-line closures (`fn(x: I64) -> I64 do x * 2 end`), and rejects unknown `--flags`.
 - **Whitespace hygiene:** Strips trailing whitespace, collapses consecutive blank lines to at most one, and ensures a single trailing newline.
 
 ---
 
-## 5. Zero-LLVM Semantic Language Server (`hl-lsp`)
+## 7. Package Manager (`hlpkg`)
 
-`tools/hl_lsp.hl` (`hl-lsp`) implements a JSON-RPC 2.0 Language Server over stdio (`Content-Length` framing). Because `compiler/typecheck.hl` is written in pure H with **zero LLVM dependency**, `hl-lsp` imports the exact same frontend and typechecker modules as `hlc` (`compiler/token.hl`, `compiler/lexer.hl`, `compiler/ast.hl`, `compiler/parser.hl`, and `compiler/typecheck.hl`) while linking **zero `libLLVM`** (~218 KB standalone binary).
+`tools/hlpkg.hln` (`hlpkg 0.5.0`) manages `h.toml` projects and `h.lock` SHA-256 dependency locks in `$H_PKG_CACHE` using pure H (`std/http`, `std/tls`, `std/hash/sha256`, `std/archive/tar`, and `std/compress/zip`):
 
-### Advertised Capabilities & Supported Requests
+| Command | Behavior |
+| :--- | :--- |
+| `hlpkg seed [name]` | Creates `h.toml`, `src/main.hln`, and `tests/` |
+| `hlpkg pin [--dev] [--offline] <hllib \| owner/repo[@tag] \| https://... \| ../path> [--name <alias>]` | Adds an official `hllibs` shorthand, GitHub repo (resolving latest release/tag or `HEAD` when omitted unless `--offline`), URL, or path dependency to `h.toml` and pins its SHA-256 checksum in `h.lock` |
+| `hlpkg sync [--dev] [--locked] [--offline] [dir]` | Downloads missing archives, verifies SHA-256 hashes, and extracts `.tar.gz`/`.tgz`/`.tar`/`.zip` packages into `$H_PKG_CACHE` |
+| `hlpkg update [name] [--tag <tag> \| --rev <sha> \| --latest]` | Refreshes or bumps pinned remote dependencies (`--latest` updates unpatched GitHub deps) and rewrites `h.lock` with rollback on failure |
+| `hlpkg tree [--dev] [--offline] [dir]` | Displays direct and transitive dependencies, `[patch]` overrides, memory tags, and SHA-256 prefixes |
+| `hlpkg verify [--dev] [--strict-memory] [dir]` | Verifies `h.lock` entries, `.hl_ok` cache markers, local path dependencies, and dependency memory requirements offline |
+| `hlpkg memory [--dev] [--strict-memory] [--offline] [dir]` | Audits declared `memory` / `[memory]` contracts across the package and its dependency graph |
+| `hlpkg install <hllib \| owner/repo[@tag] \| https://... \| ./path> [--name <bin>] [--opt <0-3>] [--bin-dir <dir>] [--runtime <obj>] [--locked] [--offline]` | Builds and installs a standalone H CLI binary into `~/.local/bin` (or `$H_BIN_DIR`) |
+| `hlpkg drop <name>` | Removes a dependency from `h.toml` and prunes `h.lock` |
+| `-V`, `--version` | Prints `hlpkg 0.5.0` |
+
+### Official `hllibs` Monorepo (28 Packages)
+
+[`buntatoes/hllibs`](https://github.com/buntatoes/hllibs) ships 28 Apache-2.0 H packages that can be pinned as a whole (`hlpkg pin hllibs`) or per-package via registered shorthands (`hlpkg pin <pkg>`) or `subdir = "<pkg>"` in `h.toml`:
+
+- **Windowing, Graphics, UI & Audio:** `hlwin` (Wayland, X11, Win32), `hlgraphics` (2D SDF, FreeType, Vulkan), `hlgui` (immediate-mode widgets), `hlshaders` (SPIR-V PBR/ocean/cloth), `hl_gltf` (glTF 2.0/GLB), `hl_image` (PNG/JPEG/QOI/TGA/BMP/PPM), `hl_audio` (DSP, WAV/QOA/FLAC, spatial audio), `hl_gamepad` (`evdev`/XInput)
+- **Games, Math & ML:** `hl_linalg` (`@[nogc]` vectors/matrices/quaternions), `hl_physics` (2D/3D collision, BVH, rigid bodies), `hl_ecs` (generational ECS & scheduler), `hltensor` (quantized GEMV/GEMM, `.safetensors`, BPE)
+- **Networking, Web & Storage:** `hlev` (`epoll`/`kqueue`/IOCP event loop), `hl_web` (HTTP/1.1 router, middleware, SSE), `hl_ws` (RFC 6455 WebSockets), `hl_redis` (RESP2/RESP3 client & pub/sub), `hl_sqlite` (dynamic SQLite3 driver)
+- **Concurrency, Crypto & Compression:** `hl_pool` (thread pool, channels, locks, `TaskScope`), `hl_crypto` (SHA-3, Argon2id, BLAKE3, AEAD, X25519, Ed25519), `hl_zip` (HLZ1, LZ4, Zstd), `hl_zbench` (zip/tensor benchmarks)
+- **Formats, CLI & Terminal:** `hl_cli` (flags/subcommands/completions), `hl_tui` (cell-buffer TUI & widgets), `hl_datetime` (RFC 3339 & HTTP dates), `hl_yaml` (YAML parser/emitter), `hl_markdown` (CommonMark/GFM), `hl_xml` (XML 1.0 tokenizer/DOM), `hl_wire` (MessagePack, CBOR, Protobuf)
+
+---
+
+## 8. Zero-LLVM Semantic Language Server (`hl-lsp`)
+
+`tools/hl_lsp.hln` (`hl-lsp`) implements a JSON-RPC 2.0 Language Server over stdio (`Content-Length` framing bounded to `64 MiB`). Because `compiler/typecheck.hln` is written in pure H with **zero `libLLVM` dependency**, `hl-lsp` imports the exact same frontend and typechecker modules as `hlc` (`compiler/token.hln`, `compiler/lexer.hln`, `compiler/ast.hln`, `compiler/parser.hln`, and `compiler/typecheck.hln`) plus `tools/hlproj_core.hln` while linking **zero `libLLVM`**.
+
+### Current Scope & Supported Requests
+
+Diagnostics run the full multi-module typechecker (`TypeChecker.check_modules`) across unsaved canonical file overlays (`overlay_docs`) and imported project modules, and also surface unresolved projectional hole warnings (`hlproj_core`). `LspLoader` discovers `h.toml`, `src/`, local `[patch]` overrides, and cached `h.lock` dependencies (`manifest.collect_cached_dep_dirs`), filters imports by `@[cfg]` predicates, decodes percent-encoded `file://` URIs (including `file://localhost/` and Windows drive paths), converts UTF-16 LSP character offsets into byte offsets, and returns JSON-RPC errors (`-32700`, `-32601`, `-32602`) for invalid payloads or requests. Go-to-definition, hover, outline symbols, selection ranges, `@[nogc]` and projectional code actions, and dot/prefix completions operate across the open overlay and loaded imports.
 
 | Method | Behavior |
 | :--- | :--- |
-| `initialize` | Advertises `textDocumentSync: 1` (full sync), `documentSymbolProvider`, `definitionProvider`, `hoverProvider`, `completionProvider` (trigger character `.`), and server info `hl-lsp 0.1.0` |
-| `textDocument/didOpen`, `didChange`, `didClose` | Maintains an in-memory document map (`StrMap`), loads imported modules via `LspLoader` (supporting relative paths, `std/`, and `$H_HOME/std/`), runs `TypeChecker.check_modules`, and publishes **multi-diagnostic semantic and type errors** (type mismatches, nil safety & `Bool?`, `@[nogc]` violations, `match` exhaustiveness, interface bounds, missing fields/methods) alongside lexer/parser errors via `textDocument/publishDiagnostics` |
-| `textDocument/documentSymbol` | Returns outline symbols for `interface`, `enum`, `struct`, `class`, `Type.method`, and top-level `def` declarations |
-| `textDocument/definition` | Jumps to the declaration line of top-level functions, structs/classes, methods, enums, and interfaces in the open document |
-| `textDocument/hover` | Displays formatted Markdown `h` signatures (`@[nogc]`, `mut def`, generic type parameters & bounds, parameter types, return type) and field/method/variant counts |
-| `textDocument/completion` | Suggests H keywords, built-in types, and all functions, structs, classes, enums, and interfaces parsed from the current document |
+| `initialize` | Advertises `textDocumentSync: 1` (full sync), `documentSymbolProvider`, `definitionProvider`, `hoverProvider`, `completionProvider` (trigger character `.`), `selectionRangeProvider`, `codeActionProvider`, `executeCommandProvider` (`h.projectionalEdit`), and server info `hl-lsp 0.1.0` |
+| `textDocument/didOpen`, `didChange`, `didClose` | Maintains a canonical-path unsaved overlay map, loads imported modules via `LspLoader` (supporting relative paths, `src/`, `[patch]` paths, cached `h.lock` deps, `std/`, and `$H_HOME/std/`), runs `TypeChecker.check_modules`, and publishes multi-diagnostic semantic/type errors, lexer/parser errors, import-line cross-file failures, and projectional hole warnings via `textDocument/publishDiagnostics` |
+| `textDocument/documentSymbol` | Returns outline symbols for `interface`, `type` aliases, `enum`, `struct`, `union`, `class`, `Type.method`, `const`, module globals, `extern` declarations, and top-level `def` declarations in the open file |
+| `textDocument/definition` | Jumps to declarations (including `type` aliases) across the open document and loaded imported modules (including dot-qualified `alias.sym` and `Type.member` targets) |
+| `textDocument/hover` | Displays formatted Markdown signatures (`@[nogc]`, `mut def`, `type` aliases, generic type parameters & bounds, parameter/field/global/extern types, return types, variants) plus `Memory:` / `Strategy:` / `Allocation:` diagnostics across functions, types, and bindings |
+| `textDocument/completion` | Suggests H keywords, built-in types, `type` aliases, local/imported declarations, and dot-qualified `alias.` / `Type.` members with prefix filtering |
+| `textDocument/selectionRange` | Computes nested AST-guided selection ranges from `hlproj_core` for cursor positions |
+| `textDocument/codeAction` | Offers `"Add @[nogc] attribute"` on GC-free `def`/`mut def` functions (or `"Add @[nogc] attribute to '<helper>'"` on calls to GC-free same-file helpers), plus projectional wrap/unwrap/hole-fill actions |
+| `workspace/executeCommand` | Executes `h.projectionalEdit` (`[uri, op, node_id, arg?]`), returning the edit result and triggering `workspace/applyEdit` when supported by the client |
+| `h/projectionalView`, `h/projectionalTree`, `h/projectionalHoles`, `h/projectionalEdit` | Custom LSP endpoints exposing projection rendering (`outline`, `tree`, `table`, `source`, `json`), JSON AST trees, hole locations, and structural AST edits |
 | `shutdown`, `exit` | Clean protocol shutdown (`exit` returns `0` after `shutdown`, `1` otherwise) |
 
 ---
 
-## 6. Standalone Installation & Editor Integrations
+## 9. Projectional Editor (`hlproj`)
+
+`tools/hlproj.hln` (`hlproj 0.1.0`) and `tools/hlproj_core.hln` implement a structural AST projection engine, terminal TUI, and JSON-RPC 2.0 server over `.hln` files (linking zero `libLLVM` and zero `libgc`).
+
+```bash
+# Render projection views and inspect typed holes
+hlproj view src/main.hln --mode=outline --ids
+hlproj view src/main.hln --mode=json --holes
+
+# Apply structural AST edits
+hlproj apply src/main.hln --op=wrap_arena --node=12 --in-place
+
+# Verify zero syntax errors and zero unresolved holes
+hlproj check src/main.hln
+
+# Launch interactive terminal editor (or line REPL when non-TTY / on Windows)
+hlproj edit src/main.hln
+
+# Run JSON-RPC 2.0 server over stdio
+hlproj serve
+```
+
+- **Projection views (`--mode`):** `source`, `outline`, `tree`, `table`, and `json` (with `--ids` node tags and `--holes` listing).
+- **Typed structural holes:** `__hole_expr__`, `HoleType`, `__hole_stmt__`, and `__hole_pat__` (rendered visually as `⟨?Expr⟩`, `⟨?Type⟩`, `⟨?Stmt⟩`, `⟨?Pattern⟩`). `hlproj check` fails if any syntax error or unresolved hole remains.
+- **Structural ops (`--op`):** `rename`, `fill_hole`, `delete`, `wrap_if`, `wrap_while`, `wrap_arena`, `wrap_match`, `unwrap`, `move_up`, `move_down`, `toggle_priv`, `toggle_mut`, `toggle_nogc`, `insert_before`, `insert_after`, `insert_child`, `extract_let`, `undo`, and `redo`.
+- **Interactive TUI (`hlproj edit`) & RPC (`hlproj serve`):** On POSIX TTYs, `hlproj edit` runs a raw-mode terminal interface with view switching (`1`–`4`), tree navigation (`h`/`j`/`k`/`l`/arrows), hole jumping (`Tab`), and in-place structural edits (`w`, `u`, `r`, `i`, `o`, `a`, `x`, `p`, `g`, `t`, `d`, `z`/`y`, `s`), falling back to a line REPL on non-TTYs or Windows. `hlproj serve` handles `Content-Length` (up to `64 MiB`) and newline-delimited JSON-RPC (`load`, `view`, `apply`, `selectionRanges`, `codeActions`, `holes`, `undo`, `redo`, `shutdown`, `exit`).
+
+---
+
+## 10. Standalone Installation & Editor Integrations
 
 ### Standalone Install (`scripts/install.sh`)
 
@@ -128,54 +294,70 @@ hlfmt --check compiler/*.hl std/*.hl
 ./scripts/install.sh [--prefix=<dir>] [--no-build]
 ```
 
-Installs `hlc`, `hlfmt`, `hl-lsp`, and `hl-bindgen-cpp` to `$PREFIX/bin` (default `$HOME/.local/bin`) and installs `libhl_runtime_h.o` plus `std/` (and `std/interop/`) to `$PREFIX/share/h/`.
+Installs all 9 binaries (`hlc`, `hlfmt`, `hl-lsp`, `hlproj`, `hlpkg`, `hl-bindgen-cpp`, `hl-bindgen-v`, `hlcheck`, and `hlrun`) to `$PREFIX/bin` (default `$HOME/.local/bin`), installs `libhl_runtime_h.o`, `libhl_runtime_nogc.a` (if present), and `std/` (all 45 modules across `std/`, `std/interop/`, `std/hash/`, `std/compress/`, and `std/archive/`) to `$PREFIX/share/h/`, and installs manual pages to `$PREFIX/share/man/man{1,3,7}/`.
 
-### VS Code (`editors/vscode/`)
+### Editor Integrations (`editors/`)
 
-Contains a TextMate grammar (`syntaxes/h.tmLanguage.json`), `language-configuration.json` (comment toggling, bracket/quote pairs, `do`/`end` block folding), and `package.json`:
-
-1. Copy or symlink `editors/vscode` into `~/.vscode/extensions/h-language/`.
-2. Reload VS Code for `.hl` syntax highlighting and block folding.
-3. Install `hl-lsp` via `./scripts/install.sh` and connect it with any generic stdio LSP extension for language ID `h`.
-
-### Neovim (`editors/neovim/h.lua`)
-
-Drop `editors/neovim/h.lua` into `~/.config/nvim/after/plugin/h.lua` (or `require()` it from `init.lua`). It automatically configures:
-
-- `.hl` -> `h` filetype detection
-- 2-space indentation (`shiftwidth = 2`, `tabstop = 2`, `expandtab = true`) and `# %s` comments
-- Automatic `hl-lsp` attachment via `vim.lsp.start` rooted at `h.toml` or `.git`
-- `:HFormat` user command running `hlfmt --write` and reloading the buffer
+| Editor / Tool | Directory | Highlights & Indent | LSP / Formatting / Projectional |
+| :--- | :--- | :--- | :--- |
+| **Vim** | `editors/vim/` | `syntax/h.vim`, `indent/h.vim`, `matchit` | `:HFormat`, `:compiler hlc`, `:HProjView`/`:HProjEdit`/`:HProjApply`, `vim-lsp`/`yegappan/lsp`/`coc.nvim` configs |
+| **Neovim** | `editors/neovim/` | Pair with `editors/vim/` or `editors/tree-sitter-h/` | `h.lua` (`vim.lsp.config` / `vim.lsp.start` for `hl-lsp`), `:HFormat`, `:HProjView`, `:HProjEdit`, `:HProjWrap`, `:HProjUnwrap`, `:HProjNextHole` |
+| **Emacs** | `editors/emacs/` | `h-mode.el` font-lock, `h-indent-line`, Imenu, `hlc` error regex | Automatic `eglot` hook, `M-x h-format-buffer`, `h-proj-view` (`C-c C-p v`), `h-proj-apply` (`C-c C-p a`), `h-proj-next-hole` (`C-c C-p h`) |
+| **VS Code** | `editors/vscode/` | TextMate `h.tmLanguage.json`, `language-configuration.json` | Contributes `hlproj` task/command definitions; wire `hl-lsp` over stdio for language ID `h` with any generic LSP extension |
+| **Helix** | `editors/helix/` | Tree-sitter `queries/h/` (`highlights`, `indents`, `folds`, `locals`) | `languages.toml` configures `hl-lsp` (`hx --grammar fetch && hx --grammar build`) |
+| **Zed** | `editors/zed/` | Tree-sitter dev extension (`indents.scm`, `brackets.scm`, `outline.scm`) | Uses CLI `hlfmt`; no bundled WASM `hl-lsp` wrapper yet |
+| **Kate / KDE** | `editors/kate/` | KSyntaxHighlighting `h.xml` | `lspclient.json` snippet for `hl-lsp` |
+| **Sublime Text** | `editors/sublime/` | `H.sublime-syntax`, 2-space settings, Symbol List | `LSP` package config for `hl-lsp` |
+| **GNU nano** | `editors/nano/` | `h.nanorc` (2-space `tabgives`, `#` comments) | CLI `hlfmt` |
+| **Micro** | `editors/micro/` | `h.yaml` syntax & filetype detection | CLI `hlfmt` |
+| **Tree-sitter** | `editors/tree-sitter-h/` | Shared `grammar.js` + `queries/*.scm` (`highlights`, `indents`, `folds`, `locals`) | Shared parser for Helix, Zed, and Neovim |
 
 ---
 
-## 7. C++ Binding Generator (`hl-bindgen-cpp`)
+## 11. Binding Generators & Standalone Apps
 
-`tools/hl_bindgen_cpp.hl` (`hl-bindgen-cpp`) generates `extern "C"` C++ shims and H wrapper bindings:
+### C++ Binding Generator (`hl-bindgen-cpp`)
+
+`tools/hl_bindgen_cpp.hln` (`hl-bindgen-cpp`) generates `extern "C"` C++17 shims and H wrapper bindings (mapping POD C++ structs with `: width` and `: 0` bitfields to `@[repr(C)]` H structs):
 
 ```bash
 hl-bindgen-cpp <header.hpp> \
   --out-cpp <shim.cpp> \
-  --out-hl <bindings.hl> \
+  --out-hl <bindings.hln> \
+  [--abi <itanium|msvc>] [--dll] \
   [--inst <fn>:<cpp_type>]
 ```
 
-See [Foreign Interop](Foreign-Interop#2-c-interop-hl-bindgen-cpp) for details on exception boundaries, template instantiation directives, and generated class wrappers.
+### V Binding Generator (`hl-bindgen-v`)
+
+`tools/hl_bindgen_v.hln` (`hl-bindgen-v`) generates bidirectional bindings between V and H (supporting single `.v` files or module directories, `--emit-v-shim` for regular `pub fn`/methods/`?T`/`!T`, and `--from-h` for generating V modules from freestanding H exports):
+
+```bash
+hl-bindgen-v <source.v|dir> --out-hl <bindings.hln> [--emit-v-shim <shim.v>] [--shim-prefix <pfx>]
+hl-bindgen-v --from-h <lib.hln> --out-v <bindings.v> [--module <name>] [--header <lib.h>] [--obj <lib.o>] [--lib <name>]
+```
+
+See [Foreign Interop](Foreign-Interop) for details on both generators.
+
+### Standalone Pure-H Applications (`hlcheck` & `hlrun`)
+
+- **`apps/hlcheck/` (`hlcheck`):** Recursive directory/file checker validating dangling symlinks, UTF-8 hygiene, LF line endings, trailing newlines, optional `--trailing-ws`, `--all`, `--no-final-newline`, `--ext <exts>`, and `.json` syntax (`--json`).
+- **`apps/hlrun/` (`hlrun`):** Directory executable and `tasks.json` runner (`--list`, `--check`, `--capture`, `--json` with `--capture`, and `-- <args...>`) using shell-free `std/process`. Both apps link zero `libLLVM` and zero `libgc`.
 
 ---
 
-## 8. `build.zig` Build Targets & LLVM Auto-Detection
+## 12. Makefile Targets & LLVM Detection
 
-`build.zig` automatically probes `llvm-config-23`, `llvm-config-22`, `llvm-config-21`, `llvm-config-20`, `llvm-config-19`, and `llvm-config` to discover the installed LLVM major version and library directory. Override manually with `-Dllvm-lib=<name>` and `-Dllvm-libdir=<dir>`.
+`scripts/bootstrap.sh` probes `llvm-config-23` down through `llvm-config-19`, then `llvm-config` (or builds with `NO_LLVM=1` / `--no-llvm` using `bootstrap/hlc_seed_nollvm.c` and C backend mode when LLVM is absent or disabled). This tree is developed with LLVM 23.
 
-| Command | Dependencies | Outputs / Action |
-| :--- | :--- | :--- |
-| `zig build` | — | Builds `zig-out/bin/hlc` (frozen Zig bootstrap seed) and `zig-out/lib/libhl_runtime.a` (C seed runtime) |
-| `zig build test` | `zig build` | Runs `src/tests.zig`: bootstrap checks, native execution tests, fixed-point self-hosting verification, pure-H runtime verification, and C++/D/Objective-C/.NET interop tests |
-| `zig build self-host` | `zig build` | Builds `zig-out/bin/hlc-self`, compiles `runtime/hl_runtime.hl` -> `zig-out/lib/libhl_runtime_h.o`, and builds `zig-out/bin/hlc-pure` |
-| `zig build fixed-point` | `zig build self-host` | Compiles `compiler/` with `hlc-pure` into `zig-out/bin/hlc-pure2` and verifies bit-for-bit equality via `cmp` |
-| `zig build tools` | `zig build self-host` | Compiles `zig-out/bin/hl-bindgen-cpp`, `zig-out/bin/hlfmt`, and `zig-out/bin/hl-lsp` (zero LLVM) using `hlc-pure` + `libhl_runtime_h.o` |
-| `zig build htest` | `zig build self-host` | Runs `./zig-out/bin/hlc-pure test tests/ --runtime zig-out/lib/libhl_runtime_h.o` |
+| Command | What it does |
+| :--- | :--- |
+| `make bootstrap` | Compiles `bootstrap/hlc_seed.c` (or `bootstrap/hlc_seed_nollvm.c` under `NO_LLVM=1`), builds `build/bin/hlc` and the tools, and checks the fixed point and the C snapshot |
+| `make test` | Runs `scripts/test-all.sh`: H tests, examples, spec checks, and interop |
+| `make self` | Rebuilds from an existing `build/bin/hlc` |
+| `make snapshot` | Regenerates `bootstrap/hlc_seed.c` and `bootstrap/hlc_seed_nollvm.c` with `hlc --emit-c` |
+| `make windows` | Cross-builds Windows executables with MinGW |
+| `make install` | Runs `scripts/install.sh` |
 
 ---
 

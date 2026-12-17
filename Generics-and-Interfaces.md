@@ -1,6 +1,6 @@
 # Generics and Interfaces
 
-**H** supports compile-time monomorphized generics on `struct`, `class`, `enum`, and `def` declarations, static `interface` contracts with explicit conformance (`<`), constrained type parameters (`[T: Bound]`), and ergonomic error propagation via `Result[T, E]` and the postfix `?` operator.
+**H** supports compile-time monomorphized generics on `struct`, `class`, `enum`, and `def` declarations, `[T: Bound]` static bounds, dynamic runtime `Interface` dispatch (`{ data_ptr, vtable_ptr }`), explicit conformance (`<`), structural UFCS conformance, and ergonomic error conversion/propagation via `Result[T, E]`, `T?`, and postfix `?`.
 
 ---
 
@@ -49,7 +49,8 @@ When a generic declaration is instantiated with concrete type arguments, the com
   - Example: `Array[U8]` inside a generic argument mangles as `Arr_U8`; `Ptr[U8]` as `Ptr_U8`; `I64?` as `Opt_I64`.
 - Generic `struct` and `enum` instantiations preserve their exact inline value layout (unboxed structs and `{ i32, [W x i64] }` tagged unions).
 - Non-entry module generic types and functions include their module prefix (`mod__Name__Args`) to avoid link-time symbol collisions.
-- Instantiated generic function and method bodies are appended to the compiler's `pending_mono_fns` queue and drained iteratively until all transitive generic instantiations are emitted.
+- Concrete generic function and method monomorphizations are queued in `TypeChecker`'s `@pending_monos` queue and drained iteratively until all transitive generic instantiations are resolved before backend emission.
+- Generic type aliases (`type Alias[T] = Target`, with optional `[T: Bound]` constraints) resolve transparently during typechecking without separate wrapper types.
 
 ---
 
@@ -82,7 +83,7 @@ nums = [1, 2, 3, 4]
 squares = nums.map_vec(fn(v: I64) -> I64 do v * v end)
 ```
 
-### Structural Unification Rules (`unify_type_arg`)
+### Structural Unification Rules (`unify`)
 
 When type arguments are omitted on a generic function call, the compiler evaluates the call arguments and recursively unifies each parameter pattern against the actual argument type across:
 
@@ -91,7 +92,7 @@ When type arguments are omitted on a generic function call, the compiler evaluat
 - Built-in containers and wrappers: `Array[T]`, `Slice[T]`, `Ptr[T]`, `StaticArray[T, N]`, and `T?`
 - Function types: `Fn(P1, P2) -> R` (unifying parameter types and return type)
 
-If any type parameter cannot be determined from the call arguments, the compiler emits a compile-time error instructing which type parameter could not be inferred.
+If any type parameter cannot be determined from the call arguments, the compiler emits a compile-time error instructing which type parameter could not be inferred. Literal `nil` arguments are skipped during pre-unification so other arguments can bind `T`, and `nil` is typechecked against the resolved `T?` parameter afterward.
 
 ---
 
@@ -147,30 +148,43 @@ text = render(pt)   # "(3,4)" — statically verified and monomorphized, zero vt
 
 ### How Satisfaction Is Verified
 
-For each required method `m` in interface `I`, `check_type_satisfies_interface` verifies:
+For each required method `m` in interface `I`, `check_iface` (and `check_iface_in_mod` for cross-module implementations) verifies:
 
 1. **Method lookup:** Searches first for a member method `Type__m` on `T`, and if none exists, falls back to a visible free UFCS function `m(self: T, ...)` whose first parameter equals `T`.
 2. **`@[nogc]` contract:** If the interface marks `m` as `@[nogc]`, the implementation must also be `@[nogc]`.
 3. **`mut def` contract:** If the interface marks `m` as `mut def`, the implementation must also be `mut def` (or a `class` method, which is always mutable).
 4. **Signature equality:** Parameter count, every parameter type, and the return type must match exactly.
 
-Because interface bounds are checked at monomorphization time, calls through bounded type parameters compile to direct static function calls with zero dynamic dispatch or vtable overhead.
+Because interface bounds on generic parameters (`[T: Bound]`) are checked at monomorphization time, calls through bounded type parameters compile to direct static function calls with zero dynamic dispatch or vtable overhead.
+
+### Runtime `Interface` Dispatch
+
+Bare `Interface` values (locals, parameters, struct/class fields, `Array[Interface]`, and non-NPO `Interface?`) use dynamic dispatch through a 16-byte fat pointer `{ data_ptr, vtable_ptr }`:
+
+```ruby
+interface Describable
+  def describe() -> String
+end
+
+# Any class, struct, Ptr[Struct/Union/Enum], or UFCS-conforming enum works dynamically
+items = Array[Describable].new()
+items.push(Point.new(3, 4))
+```
+
+- **Allocation rules:** Coercing a `class` instance or a pointer (`&val` / `Ptr[Struct|Union|Enum]`) stores the pointer directly in `data_ptr` with zero heap allocation and is allowed inside `@[nogc]`. Coercing a value `struct`, `union`, or `enum` allocates a GC box for `data_ptr` and is rejected inside `@[nogc]` unless you pass `&val`.
+- **Structural UFCS & visibility:** Conformance checks member methods first and then visible UFCS free functions (including on `enum` types). `priv` methods on external types cannot satisfy another module's interface. Calling a `mut def` method on an `Interface` requires a mutable binding (copy immutable parameters to a local variable first).
 
 ---
 
 ## 4. `Result[T, E]` & Postfix `?` Error Propagation
 
-`std/result` defines the standard generic result enum and helper functions:
+`std/result` defines the standard generic result enum and helper functions (`is_ok`, `is_err`, `unwrap_or`, `ok`, `err_val`, `ok_or`, and `expect` are `@[nogc]`, alongside closure combinators `unwrap_or_else`, `ok_or_else`, `map`, `map_err`, `and_then`, and `or_else`):
 
 ```ruby
 enum Result[T, E]
   ok(T)
   err(E)
 end
-
-def is_ok[T, E](r: Result[T, E]) -> Bool
-def is_err[T, E](r: Result[T, E]) -> Bool
-def unwrap_or[T, E](r: Result[T, E], fallback: T) -> T
 ```
 
 ### Propagating `Result[T, E]` with `?`
@@ -200,21 +214,24 @@ end
 
 The compiler verifies that the enclosing function returns a matching enum with an `err(E)` variant whose error type `E` matches the operand's error type. Any user-defined enum with single-payload `ok(T)` and `err(E)` variants works with `?` under the same rule.
 
-### Propagating Optionals (`T?`) with `?`
+### Error Conversion & Optional Interop with `?`
 
-Postfix `?` also works on nullable `T?` values inside any function returning an optional `U?`:
+When the operand's error type `LowErr` differs from the enclosing function's return error type `HighErr`, `?` converts automatically in priority order:
 
-```ruby
-def add_opts(a: I64?, b: I64?) -> I64?
-  x = a?
-  y = b?
-  x + y
-end
-```
+1. `e.into()` returning `HighErr` (`@[nogc]` checked).
+2. A visible single-argument function `from(e: LowErr) -> HighErr` (ambiguous imports rejected; `@[nogc]` checked).
+3. `e.to_string()` when `HighErr` is `String`.
+4. Unambiguous single-payload variant wrapping on an `enum` `HighErr` (ambiguous multiple variants of `LowErr` rejected).
+5. `Interface` coercion when `HighErr` is an `Interface` satisfied by `LowErr`.
 
-- If the value is non-`nil`, `expr?` unwraps it to `T`.
-- If the value is `nil`, all pending `defer` and `with_arena` cleanups run in LIFO order and the enclosing function immediately returns `nil`.
-- Using `?` on `T?` inside a function that does not return an optional `U?` is a compile-time error.
+### Propagating Optionals (`T?`) and `Result[T, E]?` with `?`
+
+Postfix `?` also works with nullable types:
+
+- `T?` inside a function returning `U?`: unwraps non-`nil` values or runs cleanups and returns `nil`.
+- `T?` inside a function returning `Result[U, String]`: unwraps non-`nil` values or returns `Result[U, String].err("unexpected nil")`.
+- `Result[T, E]?` inside a function returning `U?`: propagates `nil` or `.err(_)` as `nil`, or unwraps `.ok(v)` to `v`.
+- Using `?` inside a `defer` block (which also forbids `break`, `next`, and `return`) is a compile-time error.
 
 ---
 

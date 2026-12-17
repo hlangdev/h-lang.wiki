@@ -1,115 +1,102 @@
 # Getting Started
 
-This guide covers building the **H** toolchain from source, installing it standalone with `scripts/install.sh`, running tests, and configuring projects with `h.toml`.
+This guide covers installing prebuilt **H** toolchains, building from source, running verification suites, and configuring projects with `h.toml`, `h.lock`, and `hlpkg`.
 
-## Prerequisites
+Release archives are built and smoke-tested in GitHub Actions for **Linux (`x86_64`, `aarch64`)**, **macOS (`arm64` Apple Silicon)**, **FreeBSD (`x86_64`)**, and **Windows (`x86_64`)**. CI verifies **Linux `x86_64`** and **Windows `x86_64`** (`cl.exe` / `link.exe`), while `make test` also runs **Linux `aarch64`** execution under `qemu-aarch64` when available and emits native objects for `armv7a-linux-gnueabihf`, `arm-none-eabi`, `i686-linux-gnu`, `i686-pc-windows-msvc`, and `aarch64-pc-windows-msvc` (native ARM32 and Windows ARM64 execution are not run in CI).
 
-### Core Toolchain (Required)
+## Installing a Prebuilt Release
 
-- **Zig 0.17.1+** — builds the frozen bootstrap seed compiler (`hlc`) and C seed runtime (`libhl_runtime.a`)
-- **LLVM 19–23** (`libLLVM-19` through `libLLVM-23`, or `libLLVM`) — native IR verification, optimization (`LLVMRunPasses`), DWARF debug generation, and object emission. `build.zig` auto-detects the installed LLVM via `llvm-config-23`..`llvm-config-19` or `llvm-config`, and accepts explicit overrides `-Dllvm-lib=<name>` and `-Dllvm-libdir=<dir>`
-- **GCC** (`gcc`) — links emitted `.o` object files with the runtime and system libraries
-- **Boehm GC** (`libgc`), standard math (`libm`), and POSIX threads (`libpthread`)
+On Linux (`x86_64` or `aarch64`), macOS (`arm64`), and FreeBSD (`x86_64`), install the latest release tarball (verified by SHA-256) with:
 
-### Optional Foreign-Interop Toolchains
+```bash
+curl -fsSL https://h-lang.dev/install.sh | sh
+```
 
-Only required if you build and run the corresponding interop examples or projects:
+The installer accepts `--version <tag>` and `--prefix <dir>` (default `$HOME/.local`) and unpacks `bin/` (`hlc`, `hlfmt`, `hl-lsp`, `hlproj`, `hlpkg`, `hl-bindgen-cpp`, `hl-bindgen-v`, `hlcheck`, `hlrun`), `share/h/` (`std/` and runtime archives), and `share/man/` (UNIX man pages).
 
-- **C++ (`g++` with C++17 & `libstdc++`)** — for `hl-bindgen-cpp` shims (`examples/cpp_interop/`)
-- **LDC (`ldc2`, `libdruntime-ldc-shared`, `libphobos2-ldc-shared`)** — for GC-enabled D modules (`examples/d_interop/`)
-- **Objective-C runtime (`libobjc` / GNUstep `libobjc2`)** — for `std/interop/objc` (`examples/objc_interop/`)
-- **.NET SDK + `libhostfxr`** — for CoreCLR C# and F# hosting (`examples/dotnet_interop/`)
+On **Windows (`x86_64`)**, install with PowerShell (downloads the latest `.zip`, verifies SHA-256 against `SHA256SUMS.txt`, extracts into `%LOCALAPPDATA%\h`, and adds `bin\` to your user `PATH`):
+
+```powershell
+irm https://h-lang.dev/install.ps1 | iex
+```
+
+Or extract `h-<version>-windows-x86_64.zip` manually anywhere and add its `bin\` directory to `PATH` (`hlc.exe` bundles `LLVM-C.dll` and resolves `share\h\` relative to itself). Linking compiled Windows executables requires Visual Studio Build Tools (**Desktop development with C++**, providing `link.exe` and Windows SDK libraries) or MinGW-w64 (`--linker gnu`). Windows release binaries are not Authenticode code-signed yet, so Windows Defender SmartScreen or antivirus scanners may display an unrecognized-app warning on first run; verify checksums with `SHA256SUMS.txt` before running.
+
+Prebuilt `.tar.gz` and Windows `x86_64` `.zip` archives (bundling `LLVM-C.dll`, `libhl_runtime_win.lib`, and `libhl_runtime_nogc_win.lib`) are published on [GitHub Releases](https://github.com/buntatoes/h-lang/releases).
 
 ## Building from Source
 
-Clone the repository and use `build.zig` to drive the bootstrap and self-hosting builds:
+### Prerequisites
+
+#### Core Toolchain
+
+- **GCC or Clang** (C11): compiles `bootstrap/hlc_seed.c` (or `bootstrap/hlc_seed_nollvm.c`) and links object files emitted by `hlc`. (`scripts/bootstrap.sh` defaults to `gcc` on Linux and `clang` on macOS and FreeBSD.)
+- **LLVM 19 or newer (optional)** (`llvm-config` and shared `libLLVM`, or `LLVM-C.dll` on Windows): used by the default LLVM backend for optimization passes (`LLVMRunPasses`), object emission, and `-g` DWARF debug info. `scripts/bootstrap.sh` probes `llvm-config-23` down through `llvm-config-19`, then `llvm-config` (plus Homebrew/FreeBSD prefix paths). This tree is developed with LLVM 23. When `llvm-config` is absent or `NO_LLVM=1` / `--no-llvm` is passed, `scripts/bootstrap.sh` falls back to the zero-LLVM C backend (`--backend c`).
+- **pthread**, **libm**, and **libdl** (provided by standard system toolchains). On FreeBSD, invoke the `Makefile` with `gmake`.
+
+Boehm `libgc` is not used. The collector is written in H (`runtime/hl_gc.hln`).
+
+#### Optional Foreign-Interop Toolchains
+
+Only required when building or running the corresponding interop examples or projects:
+
+- **C++ (`g++` with C++17 & `libstdc++`, or MSVC `cl.exe` on Windows):** compiles `hl-bindgen-cpp` shims (`examples/cpp_interop/`, `examples/cpp_real_header/`)
+- **V (`v` 0.5+, tested with 0.5.3):** compiles and runs V shared libraries and `examples/v_interop/` (`hl-bindgen-v` itself runs without `v` installed)
+
+### Full Bootstrap & Verification
 
 ```bash
 git clone https://github.com/buntatoes/h-lang.git
 cd h-lang
+make bootstrap
+make test
 ```
 
-### 1. Build the Bootstrap Seed & Run Core Tests
+`make bootstrap` runs `scripts/bootstrap.sh`, which performs five steps when LLVM is present:
+
+1. Compiles `bootstrap/hlc_seed.c` with the C bootstrap runtime into `build/seed/hlc-seed`.
+2. Uses `hlc-seed` to compile `runtime/hl_gc.hln` and `runtime/hl_runtime.hln`, and compiles `runtime/hl_os.c`, `runtime/hl_tls.c`, `runtime/hl_ffi.c`, and `runtime/hl_nogc_rt.c` with `$CC`, archiving `build/lib/libhl_runtime_h.o` and `build/lib/libhl_runtime_nogc.a`.
+3. Uses `hlc-seed` to compile `compiler/` into `build/bin/hlc`.
+4. Compiles `compiler/` twice more to verify fixed-point reproducibility (`hlc` == `hlc2` == `hlc3` on Linux/FreeBSD, or matching compiler `.o` object files on macOS where ad-hoc Mach-O code signatures embed output paths) and checks that `hlc --emit-c compiler/` matches `bootstrap/hlc_seed.c`.
+5. Builds `hlfmt`, `hl-lsp`, `hlproj`, `hlpkg`, `hl-bindgen-cpp`, `hl-bindgen-v`, `hlcheck`, and `hlrun` in `build/bin/`, verifying none link `libgc` and none of the tools/apps link `libLLVM`.
+
+To build `hlc` without LLVM (C backend, compiler bootstrap subset only):
 
 ```bash
-zig build test
+NO_LLVM=1 ./scripts/bootstrap.sh
 ```
 
-This builds the frozen Zig bootstrap seed (`zig-out/bin/hlc`) and C seed runtime (`zig-out/lib/libhl_runtime.a`), then runs the full compiler, runtime, interop, and fixed-point self-hosting test suite in `src/tests.zig`.
+This compiles `bootstrap/hlc_seed_nollvm.c` and verifies `hlc` == `hlc2` and `bootstrap/hlc_seed_nollvm.c` reproducibility with zero `libLLVM` and zero `libgc`.
 
-To target a non-default LLVM installation explicitly:
+`make test` runs `scripts/test-all.sh`: snapshot reproducibility, shared-library audits, pure-H unit/runtime suites, examples, `hlcheck`/`hlrun`, negative `SPEC.md` checks, multi-module visibility, C/C++/V interop, systems ABI and `--no-gc`/`--freestanding` checks, TLS client and `hlpkg`/`hl-lsp` checks, ARM/x86 cross-compilation (`qemu-aarch64` when installed), and `NO_LLVM=1` C backend checks.
 
-```bash
-zig build self-host -Dllvm-lib=LLVM-20 -Dllvm-libdir=/usr/lib/llvm-20/lib
-```
-
-### 2. Build the Self-Hosted Compiler & Pure-H Runtime
-
-```bash
-zig build self-host
-```
-
-This executes the self-hosting sequence:
-
-1. Compiles `compiler/main.hl` with `./zig-out/bin/hlc` (linked against the detected LLVM shared library) into `zig-out/bin/hlc-self`.
-2. Compiles `runtime/hl_runtime.hl` with `./zig-out/bin/hlc-self -c` into the pure-H runtime object `zig-out/lib/libhl_runtime_h.o`.
-3. Compiles `compiler/` with `./zig-out/bin/hlc-self` against `zig-out/lib/libhl_runtime_h.o` into `zig-out/bin/hlc-pure`.
-
-### 3. Verify Bit-for-Bit Fixed-Point Compilation
-
-```bash
-zig build fixed-point
-```
-
-Compiles `compiler/` a second time using `zig-out/bin/hlc-pure` to produce `zig-out/bin/hlc-pure2` and runs `cmp zig-out/bin/hlc-pure zig-out/bin/hlc-pure2` to verify bit-for-bit identical ELF output.
-
-### 4. Build Pure-H Developer Tools
-
-```bash
-zig build tools
-```
-
-Compiles the three pure-H tools in `tools/` using `hlc-pure` and `libhl_runtime_h.o`:
-
-- `zig-out/bin/hl-bindgen-cpp` — C++ header shim and H binding generator
-- `zig-out/bin/hlfmt` — canonical H source formatter
-- `zig-out/bin/hl-lsp` — zero-LLVM Language Server Protocol server over stdio
-
-### 5. Run the Native Pure-H Test Suite
-
-```bash
-zig build htest
-```
-
-Executes `./zig-out/bin/hlc-pure test tests/ --runtime zig-out/lib/libhl_runtime_h.o` to run all `*_test.hl` test suites (`tests/core_lang_test.hl`, `tests/stdlib_full_test.hl`, and `tests/http_and_ergonomics_test.hl`).
+`make windows` cross-builds Windows `x86_64` executables and a `--no-gc` `.dll` with MinGW-w64 and runs them locally under Wine when installed. Native Windows `x86_64` verification with Microsoft `cl.exe` and `link.exe` runs in GitHub Actions.
 
 ## Standalone Installation
 
-Use `scripts/install.sh` to install the self-hosted H toolchain so `hlc`, `hlfmt`, `hl-lsp`, and `hl-bindgen-cpp` work from any directory:
+Use `scripts/install.sh` to install a locally built toolchain so all binaries work from any directory:
 
 ```bash
 ./scripts/install.sh [--prefix=<dir>] [--no-build]
 ```
 
-By default `PREFIX` is `$HOME/.local`. Unless `--no-build` is passed, the script builds `zig build self-host && zig build tools` automatically if the binaries are missing, then installs:
+By default `PREFIX` is `$HOME/.local`. Unless `--no-build` is passed, `scripts/install.sh` runs `scripts/bootstrap.sh` if any binary is missing, then installs:
 
-- `$PREFIX/bin/hlc` (installed from `zig-out/bin/hlc-pure`)
-- `$PREFIX/bin/hlfmt`
-- `$PREFIX/bin/hl-lsp`
-- `$PREFIX/bin/hl-bindgen-cpp`
+- `$PREFIX/bin/hlc`, `hlfmt`, `hl-lsp`, `hlproj`, `hlpkg`, `hl-bindgen-cpp`, `hl-bindgen-v`, `hlcheck`, `hlrun`
 - `$PREFIX/share/h/libhl_runtime_h.o`
-- `$PREFIX/share/h/std/` (all standard library modules and `std/interop/`)
+- `$PREFIX/share/h/libhl_runtime_nogc.a` (when built)
+- `$PREFIX/share/h/std/` (all 45 `std/` modules across `std/`, `std/hash/`, `std/compress/`, `std/archive/`, and `std/interop/`)
 
 Ensure `$PREFIX/bin` is on your `PATH`.
 
-### How `hlc` Finds `std/` and `libhl_runtime_h.o` Anywhere
+### How `hlc` Finds `std/` and Runtime Archives Anywhere
 
-`hlc` does not require running from the repository root. At startup it resolves `H_HOME` in order:
+At startup `hlc` resolves `H_HOME` in order:
 
-1. `$H_HOME` environment variable (if it contains `std/math.hl` or `libhl_runtime_h.o`)
-2. Relative to the running binary's own path via `/proc/self/exe`:
-   - `<exe_dir>/../share/h` (installed layout from `install.sh`)
-   - `<exe_dir>/../..` (repository checkout layout `zig-out/bin/hlc-pure`)
+1. `$H_HOME` environment variable (if it contains `std/math.hln`, `libhl_runtime_h.o`, `libhl_runtime_win.lib`, or `libhl_runtime_win.a`)
+2. Relative to the running binary's executable path (`os.exe_path()`, backed by `/proc/self/exe` on Linux, `_NSGetExecutablePath` on macOS, `sysctl` on FreeBSD, and `GetModuleFileNameW` on Windows):
+   - `<exe_dir>/../share/h` (installed layout)
+   - `<exe_dir>/../..` (a `build/bin/hlc` checkout layout)
    - `<exe_dir>`
 3. Current working directory (`.`)
 
@@ -117,7 +104,7 @@ Additional module search directories can always be passed with `-I <dir>`.
 
 ## Writing and Running Your First Program
 
-Create `hello.hl`:
+Create `hello.hln`:
 
 ```ruby
 def main() -> I32
@@ -127,44 +114,44 @@ def main() -> I32
 end
 ```
 
-Compile and run immediately (using installed `hlc`, or `./zig-out/bin/hlc-pure` from a repo checkout):
+Compile and run immediately:
 
 ```bash
-hlc run hello.hl
+hlc run hello.hln
 ```
 
 Compile to a standalone native binary:
 
 ```bash
-hlc hello.hl -o hello
+hlc hello.hln -o hello
 ./hello
 ```
 
-Inspect the generated LLVM IR without linking:
+Inspect the generated unoptimized LLVM IR without linking:
 
 ```bash
-hlc --emit-llvm hello.hl
+hlc --emit-llvm hello.hln
 ```
 
 Compile with DWARF debug information (defaults to `-O0` when `-g` is passed without an explicit `-O*` flag):
 
 ```bash
-hlc -g hello.hl -o hello_dbg
+hlc -g hello.hln -o hello_dbg
 ```
 
-Compile a multi-file directory containing `main.hl`:
+Compile a multi-file directory containing `main.hln`:
 
 ```bash
 hlc examples/modules/ -o modules_demo
 ```
 
-When given a directory path, `hlc` checks for `<dir>/h.toml` first and otherwise resolves `<dir>/main.hl`.
+When given a directory path, `hlc` checks for `<dir>/h.toml` first and otherwise resolves `<dir>/main.hln`.
 
 ## Running Native Unit Tests
 
-The `hlc test` subcommand discovers `*_test.hl` files in a directory (or compiles a single `.hl` test file), finds every zero-parameter non-generic function whose name begins with `test_`, generates a temporary harness importing `std/test`, compiles and executes it, and reports per-test pass/fail status.
+The `hlc test` subcommand discovers `*_test.hln` files in a directory (or compiles a single `.hln` test file), collects every zero-parameter non-generic function starting with `test_` matching active `@[cfg(...)]` rules, generates a temporary harness importing `std/test`, compiles and runs it, and reports per-test pass/fail status.
 
-Example `math_test.hl`:
+Example `math_test.hln`:
 
 ```ruby
 import test
@@ -179,33 +166,45 @@ end
 Run it:
 
 ```bash
-hlc test math_test.hl
+hlc test math_test.hln
 hlc test tests/
 ```
 
-## Project Manifests (`h.toml`)
+## Project Manifests (`h.toml`), Lockfiles (`h.lock`), and `hlpkg`
 
-When `hlc build` or `hlc run` is invoked with no file argument (or with a directory path containing `h.toml`), the compiler reads `h.toml` from that directory.
+When `hlc build`, `hlc run`, or `hlc test` is invoked without a file argument (or with a directory path containing `h.toml`), the compiler reads `h.toml` from that directory.
 
-### Supported Keys & Sections
+### Supported `h.toml` Keys & Sections
 
 | Key / Section | Type | Description |
 | :--- | :--- | :--- |
 | `name` | String | Default output binary name for `hlc build` (ignored if `-o` is passed or during `hlc run`) |
-| `entry` | String | Relative path to the entry `.hl` source file (resolved relative to the manifest directory) |
+| `version` | String | Package version string (defaults to `"0.1.0"`) |
+| `entry` | String | Relative path to the entry `.hln` source file (resolved relative to the manifest directory) |
 | `opt` | Integer (`0`–`3`) | Default optimization level (`-O0` through `-O3`) unless overridden on the CLI |
 | `debug` | Boolean (`true` / `false`) | Enables `-g` DWARF debug emission when `true` |
+| `nogc` | Boolean (`true` / `false`) | Enables whole-target `--no-gc` mode when `true` (omitting `runtime/hl_gc.hln` and rejecting `class`, `Array[T]`, and GC `String` allocations) |
+| `freestanding` | Boolean (`true` / `false`) | Enables `--freestanding` mode when `true` (implies `nogc`, omits CRT startup and runtime archive) |
+| `memory` | String | Shorthand memory model declaration: `"gc"`, `"nogc"`, or `"freestanding"` |
+| `[memory]` | Section | Structured memory contract (`model = "gc" \| "nogc" \| "freestanding"`, `gc = "required" \| "optional" \| "forbidden"`, `arena = true \| false`, `heap = true \| false`, `max_stack_bytes`, `min_heap_bytes`) checked by `hlpkg memory`, `hlpkg verify`, and `hlc build` / `hlc test` (`--strict-memory`) |
 | `libs` | String | Space-separated libraries or linker flags (bare names like `sqlite3` become `-lsqlite3`; flags starting with `-` such as `-L/opt/lib` are passed verbatim) |
-| `[dependencies]` | Section | Maps package names to local directory paths (`mylib = "../mylib"`), resolved relative to the manifest directory |
+| `[dependencies]` | Section | Maps package names to local directory paths (`mylib = "../mylib"` or `{ path = "../mylib" }`), GitHub archives (`{ github = "owner/repo", tag = "v0.1.0" }` or `rev = "<40-hex>"`), or direct archive URLs (`{ url = "https://.../pkg.tar.gz" }`) |
+| `[dev-dependencies]` | Section | Test-only dependencies with the same syntax, resolved during `hlc test` (`hlpkg pin --dev`, `hlpkg sync --dev`) |
+| `[patch]` | Section | Maps package names to local directory paths (`mylib = "../mylib-dev"`), overriding remote sources without altering `h.lock` |
+| `[link]` / `[link.<os>]` | Section | Native linker inputs (`libs = ["sqlite3"]`, `flags = ["-Wl,-rpath,..."]`) merged transitively into `hlc build` and `hlc test` (`linux`, `windows`, `macos`, `freebsd`) |
+| `[build]` | Section | Optional table holding `entry`, `opt`, `debug`, `nogc`, `freestanding`, or `libs` |
 
-For a dependency `mylib = "../mylib"`, `import mylib` checks `../mylib/lib.hl`, then `../mylib/mylib.hl`, then `../mylib/main.hl`; submodule imports such as `import "mylib/util" as util` resolve `../mylib/util.hl`.
+For a dependency `mylib`, `import mylib` checks `lib.hln`, `src/lib.hln`, `mylib.hln`, `src/mylib.hln`, `main.hln`, and `src/main.hln` inside the dependency directory; submodule imports such as `import "mylib/util" as util` resolve `util.hln` or `src/util.hln`.
 
-### Example `h.toml`
+Remote `.tar.gz`, `.tgz`, `.tar`, and `.zip` dependencies are SHA-256 verified against `h.lock` (`[[package]]` entries recording `name`, `url`, and 64-hex `sha256`) and cached in `$H_PKG_CACHE` (`~/.cache/h/pkg` or `$XDG_CACHE_HOME/h/pkg` on POSIX, `%LOCALAPPDATA%\h\pkg` on Windows). Local path dependencies stay offline and lockfile-free.
+
+### Example `h.toml` & `hlpkg` Workflow
 
 ```toml
 [package]
 name = "myapp"
-entry = "src/main.hl"
+version = "0.1.0"
+entry = "src/main.hln"
 opt = 2
 debug = false
 libs = "z curl"
@@ -214,11 +213,49 @@ libs = "z curl"
 mylib = "../mylib"
 ```
 
+Manage projects and dependencies with `hlpkg`:
+
+```bash
+# Scaffold h.toml, src/main.hln, and tests/ in my_app/
+hlpkg seed my_app
+
+# Pin an official hllib shorthand, GitHub repo (latest release/tag/HEAD unless --offline), archive URL, or local directory (--dev for test-only)
+hlpkg pin hlwin
+hlpkg pin owner/repo@v0.1.0
+
+# Download and verify dependencies from h.toml / h.lock
+hlpkg sync --locked
+
+# Update pinned remote dependencies (--latest updates unpatched GitHub deps to newest release/tag/HEAD)
+hlpkg update
+hlpkg update --latest
+
+# Inspect dependency graph, [patch] overrides, and SHA-256 prefixes offline
+hlpkg tree --offline
+
+# Verify h.lock checksums, cache markers, local paths, and memory requirements offline
+hlpkg verify
+hlpkg verify --strict-memory
+
+# Audit declared memory models across the package and its dependencies
+hlpkg memory
+hlpkg memory --strict-memory
+
+# Build and install a standalone binary CLI into ~/.local/bin (or H_BIN_DIR)
+hlpkg install owner/repo@v0.1.0
+
+# Remove a dependency from h.toml and h.lock
+hlpkg drop repo
+```
+
 With `h.toml` in the current directory:
 
 ```bash
-# Compiles src/main.hl at -O2, resolves [dependencies], links -lz -lcurl, outputs ./myapp
+# Compiles src/main.hln at -O2, resolves [dependencies], links -lz -lcurl, outputs ./myapp
 hlc build
+
+# Enforce h.lock checksums, cached-only builds, or explicit dependency memory models
+hlc build --locked --offline --strict-memory
 
 # Compiles to a temporary binary and runs it immediately
 hlc run
@@ -229,7 +266,19 @@ hlc build -g -O0 -o myapp_dbg
 
 ## Editor Setup
 
-Ready-to-use editor configurations are provided under `editors/` for **VS Code** (`editors/vscode/`) and **Neovim** (`editors/neovim/h.lua`), integrating `.hl` syntax highlighting, `hlfmt`, and live semantic diagnostics from `hl-lsp`. See [Tooling and LSP](Tooling-and-LSP#6-standalone-installation--editor-integrations) for installation steps.
+Editor configurations live under `editors/` for 11 integrations:
+
+- **Vim** (`editors/vim/`): syntax, indentation, `matchit`, `:HFormat`, `:compiler hlc`, `:HProjView`/`:HProjEdit`/`:HProjApply`, and LSP client configs
+- **Neovim** (`editors/neovim/h.lua`): filetype detection, `hl-lsp` (`vim.lsp.config` / `vim.lsp.start`), `:HFormat`, and `:HProj*` commands (pair with `editors/vim/` or `editors/tree-sitter-h/`)
+- **Emacs** (`editors/emacs/h-mode.el`): font-lock, indentation, Imenu, `hlc` error matching, `hlfmt`, `hlproj` commands, and `eglot` hook
+- **VS Code** (`editors/vscode/`): TextMate grammar, block folding, bracket pairs, and `hlproj` task/command definitions
+- **Helix** (`editors/helix/`): Tree-sitter queries (`highlights`, `indents`, `folds`, `locals`) and `languages.toml` for `hl-lsp`
+- **Zed** (`editors/zed/`): Tree-sitter dev extension with indentation, brackets, and outline queries (uses CLI `hlfmt`; no bundled WASM `hl-lsp` wrapper)
+- **Kate** (`editors/kate/`): KSyntaxHighlighting `h.xml` and `lspclient.json` for `hl-lsp`
+- **Sublime Text** (`editors/sublime/`): `.sublime-syntax`, 2-space settings, comment toggling, symbol list, and `LSP` config
+- **Micro** (`editors/micro/h.yaml`), **GNU nano** (`editors/nano/h.nanorc`), and **Tree-sitter** (`editors/tree-sitter-h/`): shared grammar and queries for Helix, Zed, and Neovim
+
+See [Tooling and LSP](Tooling-and-LSP#10-standalone-installation--editor-integrations) for installation steps.
 
 ---
 
