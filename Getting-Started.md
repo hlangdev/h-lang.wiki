@@ -1,6 +1,6 @@
 # Getting Started
 
-This guide covers installing prebuilt **H** toolchains, building from source, running verification suites, and configuring projects with `h.toml`, `h.lock`, and `hlpkg`.
+This guide covers installing prebuilt **H** toolchains (current release: `0.5.1`), building from source, running verification suites, and configuring projects with `h.toml`, `h.lock`, and `hlpkg`. To try H without installing anything locally, use the browser playground at [h-lang.dev/playground/](https://h-lang.dev/playground/).
 
 Release archives are built and smoke-tested in GitHub Actions for **Linux (`x86_64`, `aarch64`)**, **macOS (`arm64` Apple Silicon)**, **FreeBSD (`x86_64`)**, and **Windows (`x86_64`)**. CI verifies **Linux `x86_64`** and **Windows `x86_64`** (`cl.exe` / `link.exe`), while `make test` also runs **Linux `aarch64`** execution under `qemu-aarch64` when available and emits native objects for `armv7a-linux-gnueabihf`, `arm-none-eabi`, `i686-linux-gnu`, `i686-pc-windows-msvc`, and `aarch64-pc-windows-msvc` (native ARM32 and Windows ARM64 execution are not run in CI).
 
@@ -22,7 +22,7 @@ irm https://h-lang.dev/install.ps1 | iex
 
 Or extract `h-<version>-windows-x86_64.zip` manually anywhere and add its `bin\` directory to `PATH` (`hlc.exe` bundles `LLVM-C.dll` and resolves `share\h\` relative to itself). Linking compiled Windows executables requires Visual Studio Build Tools (**Desktop development with C++**, providing `link.exe` and Windows SDK libraries) or MinGW-w64 (`--linker gnu`). Windows release binaries are not Authenticode code-signed yet, so Windows Defender SmartScreen or antivirus scanners may display an unrecognized-app warning on first run; verify checksums with `SHA256SUMS.txt` before running.
 
-Prebuilt `.tar.gz` and Windows `x86_64` `.zip` archives (bundling `LLVM-C.dll`, `libhl_runtime_win.lib`, and `libhl_runtime_nogc_win.lib`) are published on [GitHub Releases](https://github.com/buntatoes/h-lang/releases).
+Prebuilt `.tar.gz` and Windows `x86_64` `.zip` archives (bundling `LLVM-C.dll`, `libhl_runtime_win.lib`, and `libhl_runtime_nogc_win.lib`) are published on [GitHub Releases](https://github.com/hlangdev/h-lang/releases).
 
 ## Building from Source
 
@@ -31,7 +31,7 @@ Prebuilt `.tar.gz` and Windows `x86_64` `.zip` archives (bundling `LLVM-C.dll`, 
 #### Core Toolchain
 
 - **GCC or Clang** (C11): compiles `bootstrap/hlc_seed.c` (or `bootstrap/hlc_seed_nollvm.c`) and links object files emitted by `hlc`. (`scripts/bootstrap.sh` defaults to `gcc` on Linux and `clang` on macOS and FreeBSD.)
-- **LLVM 19 or newer (optional)** (`llvm-config` and shared `libLLVM`, or `LLVM-C.dll` on Windows): used by the default LLVM backend for optimization passes (`LLVMRunPasses`), object emission, and `-g` DWARF debug info. `scripts/bootstrap.sh` probes `llvm-config-23` down through `llvm-config-19`, then `llvm-config` (plus Homebrew/FreeBSD prefix paths). This tree is developed with LLVM 23. When `llvm-config` is absent or `NO_LLVM=1` / `--no-llvm` is passed, `scripts/bootstrap.sh` falls back to the zero-LLVM C backend (`--backend c`).
+- **LLVM 14 or newer (optional)** (`llvm-config` and shared `libLLVM`, or `LLVM-C.dll` on Windows): used by the default LLVM backend for optimization passes (`LLVMRunPasses`), object emission, and `-g` DWARF debug info. `scripts/bootstrap.sh` probes `llvm-config-23` down through `llvm-config-14`, then `llvm-config` (plus Homebrew/FreeBSD prefix paths), enabling opaque pointers via `LLVMContextSetOpaquePointers` on LLVM 14 and falling back to `LLVMDIBuilderInsertDeclareAtEnd` for LLVM 14–18. This tree is developed with LLVM 22–23. When `llvm-config` is absent or `NO_LLVM=1` / `--no-llvm` is passed, `scripts/bootstrap.sh` falls back to the zero-LLVM C backend (`--backend c`).
 - **pthread**, **libm**, and **libdl** (provided by standard system toolchains). On FreeBSD, invoke the `Makefile` with `gmake`.
 
 Boehm `libgc` is not used. The collector is written in H (`runtime/hl_gc.hln`).
@@ -46,7 +46,7 @@ Only required when building or running the corresponding interop examples or pro
 ### Full Bootstrap & Verification
 
 ```bash
-git clone https://github.com/buntatoes/h-lang.git
+git clone https://github.com/hlangdev/h-lang.git
 cd h-lang
 make bootstrap
 make test
@@ -279,6 +279,10 @@ Editor configurations live under `editors/` for 11 integrations:
 - **Micro** (`editors/micro/h.yaml`), **GNU nano** (`editors/nano/h.nanorc`), and **Tree-sitter** (`editors/tree-sitter-h/`): shared grammar and queries for Helix, Zed, and Neovim
 
 See [Tooling and LSP](Tooling-and-LSP#10-standalone-installation--editor-integrations) for installation steps.
+
+## Related Dialect: HV ("H Vigil")
+
+If you need a dual-plane hosted-userspace runtime with OS kernel sandboxing, see **HV ("H Vigil")** at [`hlangdev/hv-lang`](https://github.com/hlangdev/hv-lang) and [h-lang.dev/hv/](https://h-lang.dev/hv/). HV is a separate hosted-userspace dialect (not freestanding). It shares H's syntax, the `hlc` compiler, and `@[nogc]` drop-downs, and can import pure-H packages directly with `-I`.
 
 ---
 

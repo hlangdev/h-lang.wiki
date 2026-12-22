@@ -77,7 +77,7 @@ Experimental flags (opt-in, off by default): --incremental (or HL_INCREMENTAL=1)
 | `--emit-c-header <path>` | Emit a C11 `.h` header matching emitted native object symbols (emits C `: width` / `: 0` bitfields; omits `priv` top-level items, payload enums, and `class`es) |
 | `--runtime <path>` | Explicit path to the runtime object/archive (`libhl_runtime_h.o` / `libhl_runtime_nogc.a` on POSIX, `libhl_runtime_win.{a,lib}` / `libhl_runtime_nogc_win.{a,lib}` on Windows) |
 | `-l<lib>`, `-L<dir>`, `-Wl,...`, `-T`, `-e`, `--entry`, `-static`, `-nostdlib`, `-pie`, `-no-pie`, `-m32`, `*.o`, `*.obj`, `*.a`, `*.lib`, `*.s`, `*.S` | Forwarded to the linker or archiver |
-| `-V`, `--version` | Print `hlc 0.5.0` and exit `0` |
+| `-V`, `--version` | Print `hlc 0.5.1` and exit `0` |
 | `-h`, `--help` | Print usage text and exit `0` |
 
 ### Portable Path Resolution (`H_HOME` & `os.exe_path()`)
@@ -98,8 +98,8 @@ Passing `-g` activates `Codegen.enable_debug()`:
 - Creates a `DICompileUnit` (producer `"hlc"`) and a `DIFile` per loaded module.
 - Attaches a `DISubprogram` to every emitted H function and method.
 - Updates the builder's current `DILocation` (`LLVMSetCurrentDebugLocation2`) as statements are emitted.
-- Registers function parameters (`LLVMDIBuilderCreateParameterVariable`) and local variables (`LLVMDIBuilderCreateAutoVariable`) via `LLVMDIBuilderInsertDeclareRecordAtEnd` (requires LLVM 19+). Currently emits basic scalar and pointer DWARF types (`I64`, `I32`, `U8`, `F64`, `Bool`, `Ptr`); composite struct/class DWARF types are not emitted yet.
-- Defaults to `-O0` (skipping `LLVMRunPasses`) and passes `-g` to `gcc` when linking so `gdb` and `lldb` resolve source file names, line numbers, stack frames, and basic local variables:
+- Registers function parameters (`LLVMDIBuilderCreateParameterVariable`) and local variables (`LLVMDIBuilderCreateAutoVariable`) via `LLVMDIBuilderInsertDeclareRecordAtEnd` on LLVM 19+ (falling back cleanly via `dlsym` to `LLVMDIBuilderInsertDeclareAtEnd` on LLVM 14–18). Currently emits basic scalar and pointer DWARF types (`I64`, `I32`, `U8`, `F64`, `Bool`, `Ptr`); composite struct/class DWARF types are not emitted yet.
+- Defaults to `-O0` (skipping `LLVMRunPasses`) and passes `-g` to `gcc` when linking so `gdb`, `lldb`, and H's built-in panic/crash stack traces resolve source file names and line numbers. Non-freestanding dynamic Linux/FreeBSD executables also pass `-rdynamic` so exported symbols resolve at runtime; runtime stack traces run automatically on `hl_panic`, bounds/slice panics, and fatal crash signals (`HL_BACKTRACE=0` disables backtraces, `HL_BACKTRACE_ADDR2LINE=0` skips external line resolution):
 
 ```bash
 hlc -g examples/chaining_fn.hln -o chaining_fn
@@ -173,7 +173,7 @@ Environment variable fallbacks: `$HLC_CERT_KEY` supplies the private signing see
 ### Certificate Schema & Verification Steps
 
 - **Recorded sections:** `schema`, `scope_statement`, `compiler` (version, backend, entry path, resolved target/ABI/flags/deps), `source_merkle` (sorted module paths, byte lengths, SHA-256 digests, optional `h.lock` SHA-256, and `merkle_root_sha256`), `artifact` (kind, path, bytes, SHA-256, or `check_only`), `obligations` (`type_and_nil_soundness`, `nogc_allocation_freedom`, `lexical_region_non_escape`, `pattern_and_type_well_foundedness`, `static_assertions`, `c_abi_layout_witnesses`), `certificate_sha256`, and optional `signature` (`ed25519-sha256` over `"hlc.proof_certificate.v1:<certificate_sha256>"`).
-- **Verification checks (`hlc verify-cert`):** Recomputes canonical `certificate_sha256`, verifies the Ed25519 signature (if present, or fails if `--require-sig` / `--pubkey` is given without a signature), re-hashes every referenced `.hln` module and `h.lock` on disk to verify `merkle_root_sha256`, hashes the compiled artifact (or `--artifact <bin>`) if present, and replays `ModuleLoader` + `TypeChecker` from scratch to confirm all proof obligations and C-ABI witnesses match.
+- **Verification checks (`hlc verify-cert`):** Recomputes canonical `certificate_sha256`, verifies the Ed25519 signature (if present, or fails if `--require-sig` / `--pubkey` is given without a signature), re-hashes every referenced `.hln` module and `h.lock` on disk to verify `merkle_root_sha256`, hashes the compiled artifact (or `--artifact <bin>`) if present, and replays `ModuleLoader` + `TypeChecker` in full to confirm all proof obligations and C-ABI witnesses match.
 
 > **Documented Scope & Limits (`cert_scope_statement`):** Proof certificates certify static type soundness, non-null `T?` flow-narrowing, transitive `@[nogc]` allocation freedom, lexical `with_arena` region non-escape, `match` exhaustiveness, acyclic value types, compile-time `static_assert` witnesses, and target C-ABI layouts discharged by the `hlc` frontend verifier, bound via FIPS 180-4 SHA-256 and optional RFC 8032 Ed25519 signatures to the transitive `.hln` source graph and emitted artifact. They do **not** prove arbitrary functional postconditions or formal verification of backend machine-code generation.
 
@@ -206,7 +206,7 @@ hlfmt --check compiler/*.hln std/*.hln
 
 ## 7. Package Manager (`hlpkg`)
 
-`tools/hlpkg.hln` (`hlpkg 0.5.0`) manages `h.toml` projects and `h.lock` SHA-256 dependency locks in `$H_PKG_CACHE` using pure H (`std/http`, `std/tls`, `std/hash/sha256`, `std/archive/tar`, and `std/compress/zip`):
+`tools/hlpkg.hln` (`hlpkg 0.5.1`) manages `h.toml` projects and `h.lock` SHA-256 dependency locks in `$H_PKG_CACHE` using pure H (`std/http`, `std/tls`, `std/hash/sha256`, `std/archive/tar`, and `std/compress/zip`):
 
 | Command | Behavior |
 | :--- | :--- |
@@ -219,15 +219,15 @@ hlfmt --check compiler/*.hln std/*.hln
 | `hlpkg memory [--dev] [--strict-memory] [--offline] [dir]` | Audits declared `memory` / `[memory]` contracts across the package and its dependency graph |
 | `hlpkg install <hllib \| owner/repo[@tag] \| https://... \| ./path> [--name <bin>] [--opt <0-3>] [--bin-dir <dir>] [--runtime <obj>] [--locked] [--offline]` | Builds and installs a standalone H CLI binary into `~/.local/bin` (or `$H_BIN_DIR`) |
 | `hlpkg drop <name>` | Removes a dependency from `h.toml` and prunes `h.lock` |
-| `-V`, `--version` | Prints `hlpkg 0.5.0` |
+| `-V`, `--version` | Prints `hlpkg 0.5.1` |
 
-### Official `hllibs` Monorepo (28 Packages)
+### Official `hllibs` Monorepo (31 Packages)
 
-[`buntatoes/hllibs`](https://github.com/buntatoes/hllibs) ships 28 Apache-2.0 H packages that can be pinned as a whole (`hlpkg pin hllibs`) or per-package via registered shorthands (`hlpkg pin <pkg>`) or `subdir = "<pkg>"` in `h.toml`:
+[`hlangdev/hllibs`](https://github.com/hlangdev/hllibs) ships 31 H packages (30 Apache-2.0 and `hlgpu` under BSD 3-Clause) that can be pinned as a whole (`hlpkg pin hllibs`), via registered `hlpkg pin <pkg>` shorthands (all 31 packages, including `hlgpu`, `hlflock`, and `hl-nogc-io`/`hl_nogc_io`), or via `subdir = "<pkg>"` in `h.toml`:
 
-- **Windowing, Graphics, UI & Audio:** `hlwin` (Wayland, X11, Win32), `hlgraphics` (2D SDF, FreeType, Vulkan), `hlgui` (immediate-mode widgets), `hlshaders` (SPIR-V PBR/ocean/cloth), `hl_gltf` (glTF 2.0/GLB), `hl_image` (PNG/JPEG/QOI/TGA/BMP/PPM), `hl_audio` (DSP, WAV/QOA/FLAC, spatial audio), `hl_gamepad` (`evdev`/XInput)
+- **Windowing, Graphics, UI & Audio:** `hlwin` (Wayland, X11, Win32, Cocoa), `hlgpu` (Vulkan 1.1+ compute runtime & SPIR-V 1.3 builder, BSD 3-Clause), `hlgraphics` (2D SDF, FreeType, Vulkan), `hlgui` (immediate-mode widgets), `hlshaders` (SPIR-V PBR/ocean/cloth), `hlflock` (100k-bird CPU/GPU boids demo), `hl_gltf` (glTF 2.0/GLB), `hl_image` (PNG/JPEG/QOI/TGA/BMP/PPM), `hl_audio` (DSP, WAV/QOA/FLAC, spatial audio), `hl_gamepad` (`evdev`/XInput/IOKit)
 - **Games, Math & ML:** `hl_linalg` (`@[nogc]` vectors/matrices/quaternions), `hl_physics` (2D/3D collision, BVH, rigid bodies), `hl_ecs` (generational ECS & scheduler), `hltensor` (quantized GEMV/GEMM, `.safetensors`, BPE)
-- **Networking, Web & Storage:** `hlev` (`epoll`/`kqueue`/IOCP event loop), `hl_web` (HTTP/1.1 router, middleware, SSE), `hl_ws` (RFC 6455 WebSockets), `hl_redis` (RESP2/RESP3 client & pub/sub), `hl_sqlite` (dynamic SQLite3 driver)
+- **Networking, Web & Storage:** `hlev` (`epoll`/`kqueue`/IOCP event loop), `hl_web` (HTTP/1.1 router, middleware, SSE), `hl_ws` (RFC 6455 WebSockets), `hl_redis` (RESP2/RESP3 client & pub/sub), `hl_sqlite` (dynamic SQLite3 driver), `hl_nogc_io` (`@[nogc]`/`--no-gc` file I/O, IPv4 sockets & arena parsers)
 - **Concurrency, Crypto & Compression:** `hl_pool` (thread pool, channels, locks, `TaskScope`), `hl_crypto` (SHA-3, Argon2id, BLAKE3, AEAD, X25519, Ed25519), `hl_zip` (HLZ1, LZ4, Zstd), `hl_zbench` (zip/tensor benchmarks)
 - **Formats, CLI & Terminal:** `hl_cli` (flags/subcommands/completions), `hl_tui` (cell-buffer TUI & widgets), `hl_datetime` (RFC 3339 & HTTP dates), `hl_yaml` (YAML parser/emitter), `hl_markdown` (CommonMark/GFM), `hl_xml` (XML 1.0 tokenizer/DOM), `hl_wire` (MessagePack, CBOR, Protobuf)
 
@@ -348,7 +348,7 @@ See [Foreign Interop](Foreign-Interop) for details on both generators.
 
 ## 12. Makefile Targets & LLVM Detection
 
-`scripts/bootstrap.sh` probes `llvm-config-23` down through `llvm-config-19`, then `llvm-config` (or builds with `NO_LLVM=1` / `--no-llvm` using `bootstrap/hlc_seed_nollvm.c` and C backend mode when LLVM is absent or disabled). This tree is developed with LLVM 23.
+`scripts/bootstrap.sh` probes `llvm-config-23` down through `llvm-config-14`, then `llvm-config` (or builds with `NO_LLVM=1` / `--no-llvm` using `bootstrap/hlc_seed_nollvm.c` and C backend mode when LLVM is absent or disabled). This tree is developed with LLVM 22–23.
 
 | Command | What it does |
 | :--- | :--- |
@@ -357,6 +357,7 @@ See [Foreign Interop](Foreign-Interop) for details on both generators.
 | `make self` | Rebuilds from an existing `build/bin/hlc` |
 | `make snapshot` | Regenerates `bootstrap/hlc_seed.c` and `bootstrap/hlc_seed_nollvm.c` with `hlc --emit-c` |
 | `make windows` | Cross-builds Windows executables with MinGW |
+| `make sbom` | Runs `scripts/generate-sbom.sh` to emit CycloneDX 1.5 and SPDX 2.3 JSON SBOMs under `build/sbom/` |
 | `make install` | Runs `scripts/install.sh` |
 
 ---

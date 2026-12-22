@@ -1,12 +1,12 @@
 # Benchmarks
 
-Cross-language runtime and compile-time benchmarks live in [`BENCHMARKS.md`](https://github.com/buntatoes/h-lang/blob/main/BENCHMARKS.md) and the standalone [`buntatoes/hbench`](https://github.com/buntatoes/hbench) repository. This page summarizes the compile-time scaling results, links to the 20-benchmark runtime suite, and documents the smaller in-repository smoke scripts under `benchmarks/`.
+Cross-language runtime and compile-time benchmarks live in [`BENCHMARKS.md`](https://github.com/hlangdev/h-lang/blob/main/BENCHMARKS.md) and the standalone [`hlangdev/hbench`](https://github.com/hlangdev/hbench) repository. This page summarizes the compile-time scaling results, links to the 20-benchmark runtime suite, and documents the smaller in-repository smoke scripts under `benchmarks/`.
 
 ---
 
 ## Compile-Time Scaling (`hbench`, `0.4.0`)
 
-Recorded on Linux `x86_64` (`AMD Ryzen 9 7950X 16-Core Processor`) using [`scripts/bench_compile.py`](https://github.com/buntatoes/hbench/blob/main/scripts/bench_compile.py) (`--warmup 1 --runs 1`, `10` to `1,000` generated units: `170`–`16,010` C LOC / `231`–`22,011` H LOC). Every language generates identical 3-field `u64` structs, 4-iteration branching bitwise functions, and a dispatch loop in `main`, seeded from runtime `argc` / `os.Args` / `hl_argc()` so `-O3` cannot constant-fold the call chain. Every iteration adds a unique comment nonce, disables compiler caches (`v -nocache`, pre-warmed Go stdlib only), and verifies exact `RESULT=` checksum parity.
+Recorded on Linux `x86_64` (`AMD Ryzen 9 7950X 16-Core Processor`) using [`scripts/bench_compile.py`](https://github.com/hlangdev/hbench/blob/main/scripts/bench_compile.py) (`--warmup 1 --runs 1`, `10` to `1,000` generated units: `170`–`16,010` C LOC / `231`–`22,011` H LOC). Every language generates identical 3-field `u64` structs, 4-iteration branching bitwise functions, and a dispatch loop in `main`, seeded from runtime `argc` / `os.Args` / `hl_argc()` so `-O3` cannot constant-fold the call chain. Every iteration adds a unique comment nonce, disables compiler caches (`v -nocache`, pre-warmed Go stdlib only), and verifies exact `RESULT=` checksum parity.
 
 Compilers: `gcc 16.2.1`, `clang 23.1.5`, `V 0.5.3`, `go 1.27.4`, `rustc 1.100.1`, and `hlc 0.4.0` (LLVM with lexical `check_regions` enabled, and `--backend c`).
 
@@ -32,7 +32,9 @@ Compilers: `gcc 16.2.1`, `clang 23.1.5`, `V 0.5.3`, `go 1.27.4`, `rustc 1.100.1`
 | `10k LOC` | 500 | 1804.7 ms | 1365.6 ms | 3045.8 ms | 296.6 ms | 2313.1 ms | **1424.1 ms** | 2019.5 ms | 7,731 LOC/s |
 | `20k LOC` | 1000 | 3762.0 ms | 3933.8 ms | 5360.0 ms | 255.6 ms | 7769.9 ms | **4178.0 ms** | 4233.8 ms | 5,268 LOC/s |
 
-See [`BENCHMARKS.md`](https://github.com/buntatoes/h-lang/blob/main/BENCHMARKS.md) and the interactive charts at [h-lang.dev/#benchmarks](https://h-lang.dev/#benchmarks) for all 20 cross-language runtime workloads (`01_sieve`–`15_regex_nfa` single-threaded and `16_mt_mandelbrot`–`20_mt_binary_trees` multi-threaded across C, C3, Rust, D, V, Go, C#, and H), compile-time scaling, and exact cross-language Levenshtein source distance. In [`buntatoes/hbench`](https://github.com/buntatoes/hbench), run `hlbench` (or `hlbench gui` for the native H desktop Levenshtein graph) to reproduce locally.
+The current toolchain release is `0.5.1`. The latest recorded runtime and compile-time runs on this page are from `0.5.0` and `0.4.0`.
+
+See [`BENCHMARKS.md`](https://github.com/hlangdev/h-lang/blob/main/BENCHMARKS.md) and the interactive charts at [h-lang.dev/#benchmarks](https://h-lang.dev/#benchmarks) for the `0.5.0` 11-language interleaved run (post-GC-tuning: H `0.990x` geomean vs C, `55.0 ms` median compile time, `120.2 KiB` median binary size, `20/20` exact parity), the prior `0.5.0` 9-language suite (with C3 and Alien), the `0.4.0` 8-language baseline, compile-time scaling, and cross-language Levenshtein source distance. [`hlangdev/hbench`](https://github.com/hlangdev/hbench) now covers 11 full 20-benchmark languages (replacing C3 with Zig and adding Alien, Metal, and Sweat, plus 5 Fire workloads). Run `hlbench` (or `hlbench gui` for the native H desktop Levenshtein graph) to reproduce locally.
 
 ---
 

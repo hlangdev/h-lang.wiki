@@ -556,7 +556,7 @@ puts(mem_profile.format_delta(delta))
 
 ### 5.3 Runnable Hybrid Cookbook (`examples/hybrid/`)
 
-Alongside the four-tier comparison in `examples/memory_tiers/`, [`examples/hybrid/`](https://github.com/buntatoes/h-lang/blob/main/examples/hybrid/README.md) provides three self-contained hybrid applications showing the "high-level GC shell + one `@[nogc]` arena hot path" architecture:
+Alongside the four-tier comparison in `examples/memory_tiers/`, [`examples/hybrid/`](https://github.com/hlangdev/h-lang/blob/main/examples/hybrid/README.md) provides three self-contained hybrid applications showing the "high-level GC shell + one `@[nogc]` arena hot path" architecture:
 
 1. **`examples/hybrid/01_log_analytics_arena.hln`:** High-level GC reporting shell (`class ServiceSummary`, `Array`, formatted table output) paired with a 20,000-record telemetry parser and aggregator running in 256-record `with_arena(8192)` windows with zero GC churn.
 2. **`examples/hybrid/02_http_frame_parser_hybrid.hln`:** GC route dispatcher and response renderer paired with an `@[nogc]` + `with_arena(512)` HTTP request-line, query-parameter, and header parser that keeps scratch `KvSpan` tables on the stack and promotes only matched route fields to GC `String` values.
@@ -582,7 +582,7 @@ When writing `@[nogc]`, `--no-gc`, or `--freestanding` code, use these zero-GC s
 | `std/arena_util` | Tier 1..3 (`FixedBuf` also Tier 4) | `FixedBuf`, `ArenaBuf`, `HeapRingArena`, `PingPongScratch`, `copy_to_arena()`, `copy_str_to_arena()`, `arena_concat()`, `arena_join()`, `promote_to_gc_string()`, `promote_to_gc_array()` |
 | `std/nogc_collections` | Tier 1..3 (slice algorithms also Tier 4) | `RawVec[T]`, `ArenaVec[T]`, `RingDeque[T]`, `U64Map[V]`, `ArenaU64Map[V]`, `BytesMap[V]`, `BinaryHeap[T]`, comparator and slice helpers |
 
-> For zero-GC file I/O, IPv4 sockets, and arena/zero-copy protocol parsers (`io_nogc`, `parse_nogc`), see the `hl_nogc_io` package in `buntatoes/hllibs`.
+> For zero-GC file I/O, IPv4 sockets, and arena/zero-copy protocol parsers (`io_nogc`, `parse_nogc`), see the `hl_nogc_io` package in `hlangdev/hllibs`.
 >
 > **Important GC root note:** Backing buffers inside `RawVec[T]`, `RingDeque[T]`, `U64Map[V]`, `BytesMap[V]`, and `Heap.alloc_slice` live outside the garbage collector's root set. Store only scalar types, POD value `struct`/`enum` types, or manually managed pointers in those containers; use GC-managed `Array[T]` or `std/map` whenever elements hold GC `String`, `class`, or `Array` references.
 
