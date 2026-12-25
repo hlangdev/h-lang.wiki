@@ -12,7 +12,7 @@ Compilers: `gcc 16.2.1`, `clang 23.1.5`, `V 0.5.3`, `go 1.27.4`, `rustc 1.100.1`
 
 ### Debug (`-O0` / `v -nocache` / `go -gcflags=all=-N -l`)
 
-| Scale | Units | C (`gcc`) | C (`clang`) | V (`v`) | Go (`go`) | Rust (`rustc`) | **H (`hlc`)** | H (`--backend c`) | H Throughput |
+| Scale | Units | C (`gcc`) | C (`clang`) | V (`v`) | Go (`go`) | Rust (`rustc`) | **H** (`hlc`) | H (`--backend c`) | H Throughput |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `200 LOC` | 10 | 28.7 ms | 39.0 ms | 284.0 ms | 92.6 ms | 46.1 ms | **29.8 ms** | 59.4 ms | 7,748 LOC/s |
 | `1k LOC` | 50 | 49.7 ms | 44.3 ms | 305.7 ms | 99.7 ms | 68.2 ms | **37.5 ms** | 96.8 ms | 29,625 LOC/s |
@@ -23,7 +23,7 @@ Compilers: `gcc 16.2.1`, `clang 23.1.5`, `V 0.5.3`, `go 1.27.4`, `rustc 1.100.1`
 
 ### Release (`-O3` / `v -nocache -prod` / `go build`)
 
-| Scale | Units | C (`gcc`) | C (`clang`) | V (`v`) | Go (`go`) | Rust (`rustc`) | **H (`hlc`)** | H (`--backend c`) | H Throughput |
+| Scale | Units | C (`gcc`) | C (`clang`) | V (`v`) | Go (`go`) | Rust (`rustc`) | **H** (`hlc`) | H (`--backend c`) | H Throughput |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `200 LOC` | 10 | 53.5 ms | 57.0 ms | 931.5 ms | 94.8 ms | 81.4 ms | **49.0 ms** | 80.1 ms | 4,710 LOC/s |
 | `1k LOC` | 50 | 169.4 ms | 128.7 ms | 1077.6 ms | 106.0 ms | 183.8 ms | **131.1 ms** | 204.4 ms | 8,474 LOC/s |
@@ -32,9 +32,9 @@ Compilers: `gcc 16.2.1`, `clang 23.1.5`, `V 0.5.3`, `go 1.27.4`, `rustc 1.100.1`
 | `10k LOC` | 500 | 1804.7 ms | 1365.6 ms | 3045.8 ms | 296.6 ms | 2313.1 ms | **1424.1 ms** | 2019.5 ms | 7,731 LOC/s |
 | `20k LOC` | 1000 | 3762.0 ms | 3933.8 ms | 5360.0 ms | 255.6 ms | 7769.9 ms | **4178.0 ms** | 4233.8 ms | 5,268 LOC/s |
 
-The current toolchain release is `0.5.1`. The latest recorded runtime and compile-time runs on this page are from `0.5.0` and `0.4.0`.
+The current toolchain release is `0.5.3`. The latest runtime suite on [`BENCHMARKS.md`](https://github.com/hlangdev/h-lang/blob/main/BENCHMARKS.md) was measured with `hlc 0.5.3` (`-O3 --no-gc`) and `hvc 0.0.4`, while the compile-time scaling table above is from `0.4.0`.
 
-See [`BENCHMARKS.md`](https://github.com/hlangdev/h-lang/blob/main/BENCHMARKS.md) and the interactive charts at [h-lang.dev/#benchmarks](https://h-lang.dev/#benchmarks) for the `0.5.0` 11-language interleaved run (post-GC-tuning: H `0.990x` geomean vs C, `55.0 ms` median compile time, `120.2 KiB` median binary size, `20/20` exact parity), the prior `0.5.0` 9-language suite (with C3 and Alien), the `0.4.0` 8-language baseline, compile-time scaling, and cross-language Levenshtein source distance. [`hlangdev/hbench`](https://github.com/hlangdev/hbench) now covers 11 full 20-benchmark languages (replacing C3 with Zig and adding Alien, Metal, and Sweat, plus 5 Fire workloads). Run `hlbench` (or `hlbench gui` for the native H desktop Levenshtein graph) to reproduce locally.
+See [`BENCHMARKS.md`](https://github.com/hlangdev/h-lang/blob/main/BENCHMARKS.md) and the interactive charts at [h-lang.dev/#benchmarks](https://h-lang.dev/#benchmarks) for the `0.5.3` 14-language interleaved run (H `-O3 --no-gc`: `1.003x` geomean vs C, `0.996x` MT, `26.4 KiB` median binary size, `20/20` exact parity; HV `0.0.4`: `0.996x` vs C, `89.6 ms` median compile time; rendered with `hbench`'s `Cinema` GUI chart theme), the prior `0.5.0` 11-language and 9-language baselines, the `0.4.0` 8-language baseline, compile-time scaling, and cross-language Levenshtein source distance. [`hlangdev/hbench`](https://github.com/hlangdev/hbench) covers 18 full 20-benchmark languages plus optional Fire workloads. Run `hlbench` (or `hlbench gui` for the native H desktop Levenshtein graph) to reproduce locally.
 
 ---
 

@@ -51,7 +51,7 @@ Experimental flags (opt-in, off by default): --incremental (or HL_INCREMENTAL=1)
 | `-o <path>` | Output executable, object, or IR path (defaults to stripping `.hln` from entry path, appending `.exe` on Windows targets, or using `name` from `h.toml`) |
 | `-c` | Emit a native object file (`.o` / `.obj`) without invoking the linker |
 | `--shared` | Emit and link a native shared library (`.so` on Linux/FreeBSD, `.dylib` on macOS, `.dll` on Windows; omits `main` entry trampoline and emits `llvm.global_ctors` only when non-constant global initializers exist) |
-| `--static-lib` | Emit and archive a native static library (`.a` via `ar` / MinGW `ar`, or `.lib` via `llvm-lib` / `lib.exe`), assembling any extra `.s` / `.S` files into the archive |
+| `--static-lib` | Emit and archive a native static library (`.a` via `llvm-ar` `23`..`14` / `ar` / MinGW `ar`, or `.lib` via `llvm-lib` `23`..`14` / `lib.exe`), staging bare deterministic member basenames via `os.run_argv_dir` so zero local temp paths are embedded, and assembling any extra `.s` / `.S` files into the archive |
 | `--no-gc` | Enforce `@[nogc]` across all functions and globals, reject `class` and GC allocations, omit `runtime/hl_gc.hln`, synthesize internal bounds/slice/manual-heap/arena helpers on demand, and link `libhl_runtime_nogc.a` / `libhl_runtime_nogc_win.{a,lib}` (also settable via `nogc = true` in `h.toml`) |
 | `--freestanding` | Implies `--no-gc`, omits libc startup and runtime archives, rejects `with_arena`, `Heap.*`, and `puts`, lowers bounds/slice traps to `llvm.trap`, and automatically emits a weak hidden `_fltused` symbol on Windows targets (`x86_64`, `i686`, `aarch64`) when not defined by user code (also settable via `freestanding = true` in `h.toml`) |
 | `--mem-profile` | Instruments `with_arena` / `Heap` sites and enables `HlMemStats` reporting on exit (`atexit`), compatible with default GC and `--no-gc` (rejected with `--freestanding`; runtime toggle `HL_MEM_PROFILE=1`) |
@@ -61,9 +61,9 @@ Experimental flags (opt-in, off by default): --incremental (or HL_INCREMENTAL=1)
 | `--no-cache` | Disables `--incremental` caching even when `HL_INCREMENTAL=1` is set (also `HL_NO_CACHE=1`) |
 | `--clean-cache` | Deletes the resolved incremental cache directory before building (or exits `0` immediately when given no input) |
 | `--def <file.def>` | Pass a module-definition `.def` file to MinGW or MSVC/`lld-link` when linking Windows PE DLLs (for ordinal exports or symbol aliases) |
-| `-g` | Emit basic DWARF v4 debug info (compile unit, file/line tables, subprograms, and scalar/pointer locals) via LLVM `DIBuilder` and pass `-g` to the linker; defaults optimization level to `-O0` unless `-O*` is explicitly supplied |
+| `-g` | Emit basic DWARF v4 debug info (compile unit, file/line tables, subprograms, and scalar/pointer locals) via LLVM `DIBuilder`, pass `-g` (and `-rdynamic` on non-freestanding Linux/FreeBSD links, `/PDBALTPATH:%_PDB%` on Windows, or `-ffile-prefix-map` on `--backend c`) to the driver; defaults optimization level to `-O0` unless `-O*` is explicitly supplied |
 | `-O0`, `-O1`, `-O2`, `-O3` | Optimization level (default `-O2`, or `-O0` when `-g` is set without an explicit `-O*`). Runs LLVM's `LLVMRunPasses` with `default<O1>`, `default<O2>`, or `default<O3>` when `opt_level > 0`, and skips IR optimization passes at `-O0` |
-| `--target <triple>` | Target triple (e.g. `x86_64-pc-windows-gnu`, `x86_64-pc-windows-msvc`, `aarch64-linux-gnu`, `aarch64-apple-darwin`, `x86_64-unknown-freebsd`, `arm-none-eabi`) |
+| `--target <triple>` | Target triple (e.g. `x86_64-pc-windows-gnu`, `x86_64-pc-windows-msvc`, `aarch64-linux-gnu`, `aarch64-apple-darwin`, `x86_64-unknown-freebsd`, `arm-none-eabi`, `wasm32-unknown-unknown`). WebAssembly targets (`wasm32-*` / `wasm64-*`) implicitly enable `--no-gc --freestanding`, link via `wasm-ld` (`--no-entry --export-dynamic --gc-sections --allow-undefined --strip-debug`), default to a `.wasm` suffix, and reject `hlc run` |
 | `--cpu <name>`, `-mcpu=<name>` | Target CPU passed to `LLVMCreateTargetMachine` |
 | `--pic`, `--no-pic`, `--reloc <mode>` | Overrides relocation model (`default`, `static`, `pic`, or `dynamic-no-pic`; aliases `-fPIC`, `-fno-pic`, `--static-reloc`) |
 | `--visibility <viz>`, `-fvisibility=<viz>` | Default ELF/Mach-O symbol visibility (`default`, `hidden`, or `protected`) |
@@ -73,11 +73,11 @@ Experimental flags (opt-in, off by default): --incremental (or HL_INCREMENTAL=1)
 | `--sysroot <dir>`, `--sysroot=<dir>` | Passes `--sysroot` to GNU/Clang/cross compiler drivers |
 | `-I <dir>` / `-I<dir>` | Adds an extra module import search directory (repeatable) |
 | `--emit-llvm` | Verify the LLVM module and emit unoptimized LLVM IR (to `-o <path>` or stdout) without running `LLVMRunPasses` |
-| `--emit-c` | Emit a standalone ISO C11 snapshot of the checked compiler subset (used to regenerate `bootstrap/hlc_seed.c` and `bootstrap/hlc_seed_nollvm.c`; rejects `Simd[T, N]`, inline `asm`, `global_asm`, `naked` functions, cross-ABI `callconv`, hardware atomics, and runtime `Interface` dispatch) |
+| `--emit-c` | Emit a standalone ISO C11 snapshot of the checked compiler subset (used to regenerate `bootstrap/hlc_seed.c.gz` and `bootstrap/hlc_seed_nollvm.c.gz`), including `StaticArray[T, N]`, tagged-union payload enums (`Result[T, E]`), and postfix `?` propagation; rejects `Simd[T, N]`, inline `asm`, `global_asm`, `naked` functions, cross-ABI `callconv`, hardware atomics, and runtime `Interface` dispatch |
 | `--emit-c-header <path>` | Emit a C11 `.h` header matching emitted native object symbols (emits C `: width` / `: 0` bitfields; omits `priv` top-level items, payload enums, and `class`es) |
 | `--runtime <path>` | Explicit path to the runtime object/archive (`libhl_runtime_h.o` / `libhl_runtime_nogc.a` on POSIX, `libhl_runtime_win.{a,lib}` / `libhl_runtime_nogc_win.{a,lib}` on Windows) |
 | `-l<lib>`, `-L<dir>`, `-Wl,...`, `-T`, `-e`, `--entry`, `-static`, `-nostdlib`, `-pie`, `-no-pie`, `-m32`, `*.o`, `*.obj`, `*.a`, `*.lib`, `*.s`, `*.S` | Forwarded to the linker or archiver |
-| `-V`, `--version` | Print `hlc 0.5.1` and exit `0` |
+| `-V`, `--version` | Print `hlc 0.5.3` and exit `0` |
 | `-h`, `--help` | Print usage text and exit `0` |
 
 ### Portable Path Resolution (`H_HOME` & `os.exe_path()`)
@@ -86,7 +86,7 @@ Experimental flags (opt-in, off by default): --incremental (or HL_INCREMENTAL=1)
 
 ### Bootstrap C Seeds
 
-`build/bin/hlc` is the self-hosted H compiler. `bootstrap/hlc_seed.c` and `bootstrap/hlc_seed_nollvm.c` exist only to build the first compiler on machines without `hlc` (including zero-LLVM builds with `NO_LLVM=1` / `--no-llvm`).
+`build/bin/hlc` is the self-hosted H compiler. `bootstrap/hlc_seed.c.gz` and `bootstrap/hlc_seed_nollvm.c.gz` exist only to build the first compiler on machines without `hlc` (including zero-LLVM builds with `NO_LLVM=1` / `--no-llvm`).
 
 ---
 
@@ -99,7 +99,7 @@ Passing `-g` activates `Codegen.enable_debug()`:
 - Attaches a `DISubprogram` to every emitted H function and method.
 - Updates the builder's current `DILocation` (`LLVMSetCurrentDebugLocation2`) as statements are emitted.
 - Registers function parameters (`LLVMDIBuilderCreateParameterVariable`) and local variables (`LLVMDIBuilderCreateAutoVariable`) via `LLVMDIBuilderInsertDeclareRecordAtEnd` on LLVM 19+ (falling back cleanly via `dlsym` to `LLVMDIBuilderInsertDeclareAtEnd` on LLVM 14–18). Currently emits basic scalar and pointer DWARF types (`I64`, `I32`, `U8`, `F64`, `Bool`, `Ptr`); composite struct/class DWARF types are not emitted yet.
-- Defaults to `-O0` (skipping `LLVMRunPasses`) and passes `-g` to `gcc` when linking so `gdb`, `lldb`, and H's built-in panic/crash stack traces resolve source file names and line numbers. Non-freestanding dynamic Linux/FreeBSD executables also pass `-rdynamic` so exported symbols resolve at runtime; runtime stack traces run automatically on `hl_panic`, bounds/slice panics, and fatal crash signals (`HL_BACKTRACE=0` disables backtraces, `HL_BACKTRACE_ADDR2LINE=0` skips external line resolution):
+- Defaults to `-O0` (skipping `LLVMRunPasses`) and passes `-g` to the linker (plus `-rdynamic` on non-freestanding Linux/FreeBSD `-g` builds, `/PDBALTPATH:%_PDB%` on Windows, and `-ffile-prefix-map` on `--backend c -g`) so `gdb`, `lldb`, and H's built-in panic/crash stack traces resolve source file names and line numbers. Runtime stack traces (`runtime/hl_stacktrace.h`) run automatically in both GC and `--no-gc` binaries on `hl_panic`, bounds/slice panics, `Result.expect`, and fatal crash signals: on Linux/FreeBSD, `_Unwind_Backtrace` and `_Unwind_GetIP` are lazy-loaded via `dlsym`/`dlopen("libgcc_s.so.1")` (avoiding eager `libgcc_s.so.1` startup loading) and `addr2line`/`atos` lookup is deferred until a crash/panic actually formats a trace (16 KiB capture buffer, `sigaction()` `SIG_DFL` resets); Windows uses `RtlCaptureStackBackTrace`, `dbghelp.dll` (`SYMBOL_INFO.SizeOfStruct = 88`), and `SetUnhandledExceptionFilter`. `HL_BACKTRACE=0` disables backtraces and `HL_BACKTRACE_ADDR2LINE=0` skips external line resolution:
 
 ```bash
 hlc -g examples/chaining_fn.hln -o chaining_fn
@@ -126,7 +126,7 @@ hlc test tests/http_and_ergonomics_test.hln -g
 
 ## 4. Built-in Compiler MCP Server (`hlc --mcp`)
 
-`compiler/mcp.hln` and `compiler/mcp_json.hln` provide a built-in JSON-RPC 2.0 Model Context Protocol (MCP) server inside `hlc`. The stdio transport (`McpStdio`) auto-detects both `Content-Length` headers (bounded to `64 MiB`) and newline-delimited JSON, negotiates MCP protocol versions `2024-11-05`, `2025-03-26`, and `2025-06-18`, and exposes the `hlc://compiler/info` resource.
+`compiler/mcp.hln`, `compiler/mcp_extra.hln`, and `compiler/mcp_json.hln` provide a built-in JSON-RPC 2.0 Model Context Protocol (MCP) server inside `hlc`. The stdio transport (`McpStdio`) auto-detects both `Content-Length` headers (bounded to `64 MiB`) and newline-delimited JSON, negotiates MCP protocol versions `2024-11-05`, `2025-03-26`, and `2025-06-18`, and exposes read-only resources (`hlc://compiler/info`, `hlc://targets`, `hlc://stdlib/modules`, plus resource template `hlc://stdlib/module/{relpath}` confined under the resolved `std/` directory) and built-in prompts (`audit_nogc_safety`, `verify_c_abi_layout`, `check_freestanding_compat`).
 
 ```bash
 # Safe-by-default static/compile-only server confined to ./project
@@ -136,16 +136,18 @@ hlc --mcp --mcp-root ./project
 hlc --mcp --mcp-root ./project --mcp-allow-exec
 ```
 
-- **Path confinement (`--mcp-root <dir>`):** Every file path, `include_dirs` entry, output path, key file, and certificate `entry_path`/`artifact.path` is canonicalized (resolving existing ancestor directories via `realpath`) and rejected if it escapes `<dir>`.
+- **Path confinement** (`--mcp-root <dir>`): Every file path, `include_dirs` entry, output path, key file, and certificate `entry_path`/`artifact.path` is canonicalized (resolving existing ancestor directories via `realpath`) and rejected if it escapes `<dir>`.
 - **Safe-by-default execution policy:** Compiled user code is never executed unless `--mcp-allow-exec` is passed (`hl_build` runs `hlc build` without executing the target binary, and `hl_run_tests` is hidden from `tools/list` and rejected unless `--mcp-allow-exec` is active).
 
 | MCP Tool | Purpose |
 | :--- | :--- |
 | `hl_check` | In-memory parse, typecheck, `@[nogc]`, `static_assert`, and `Pass 2d` region escape diagnostics (supports unsaved `source_text` overlay) |
 | `hl_abi_layout` | Target-aware `struct`/`union`/`enum` byte sizes, alignments, bit/byte field offsets, and optional C11 header preview |
-| `hl_inspect_symbols` | Typed functions, methods, `@[nogc]` / `@[export]` status, and `Pass 2d` region escape summaries (`region_ret_param_mask`, `region_gc_param_mask`, `region_stores_escape`) |
-| `hl_emit_ir` | In-memory C11 (`format='c'`) or verified LLVM IR (`format='llvm'`), truncated to `max_bytes` (default `65536`) |
-| `hl_build` | Compiles a file or `h.toml` project (`-O0..3`, `-c`, `--shared`, `--static-lib`, `--no-gc`, `--freestanding`, `--target`) with optional `cert_out` / `cert_key` |
+| `hl_diff_abi` | Cross-target `tc_compute_agg_layout` diff reporting differing aggregates, fields, sizes, offsets, and summary across two targets |
+| `hl_check_manifest` | Read-only `h.toml` and offline `h.lock` inspection confined to `--mcp-root` |
+| `hl_inspect_symbols` | Typed functions, methods, aggregates, enums, interfaces, globals, `@[nogc]`/`@[export]`/`callconv`/`priv`/`weak` metadata, and `Pass 2d` region escape summaries (`region_ret_param_mask`, `region_gc_param_mask`, `region_stores_escape`) |
+| `hl_emit_ir` | In-memory C11 (`format='c'`), verified LLVM IR (`format='llvm'`), or C11 header (`format='c_header'`), with symbol filtering and UTF-8-safe byte pagination (`max_bytes`, default `65536`) |
+| `hl_build` | Compiles a file or `h.toml` project (`-O0..3`, `-c`, `--shared`, `--static-lib`, `--no-gc`, `--freestanding`, `--target`, `backend`, `cpu`, `debug`, `pic`, `symbol_prefix`, `cfg`, `include_dirs`) returning `artifact_bytes` and `artifact_sha256`, with optional `cert_out` / `cert_key` |
 | `hl_emit_cert` | Emits an on-disk or in-response `hlc.proof_certificate.v1` JSON certificate (requires on-disk `path`) |
 | `hl_verify_cert` | Independently verifies canonical SHA-256, optional/required Ed25519 signature, source Merkle hashes, artifact SHA-256, and replayed frontend obligations |
 | `hl_run_tests` | Runs `hlc test` on a test file or directory (advertised and permitted only when `--mcp-allow-exec` is enabled) |
@@ -173,15 +175,15 @@ Environment variable fallbacks: `$HLC_CERT_KEY` supplies the private signing see
 ### Certificate Schema & Verification Steps
 
 - **Recorded sections:** `schema`, `scope_statement`, `compiler` (version, backend, entry path, resolved target/ABI/flags/deps), `source_merkle` (sorted module paths, byte lengths, SHA-256 digests, optional `h.lock` SHA-256, and `merkle_root_sha256`), `artifact` (kind, path, bytes, SHA-256, or `check_only`), `obligations` (`type_and_nil_soundness`, `nogc_allocation_freedom`, `lexical_region_non_escape`, `pattern_and_type_well_foundedness`, `static_assertions`, `c_abi_layout_witnesses`), `certificate_sha256`, and optional `signature` (`ed25519-sha256` over `"hlc.proof_certificate.v1:<certificate_sha256>"`).
-- **Verification checks (`hlc verify-cert`):** Recomputes canonical `certificate_sha256`, verifies the Ed25519 signature (if present, or fails if `--require-sig` / `--pubkey` is given without a signature), re-hashes every referenced `.hln` module and `h.lock` on disk to verify `merkle_root_sha256`, hashes the compiled artifact (or `--artifact <bin>`) if present, and replays `ModuleLoader` + `TypeChecker` in full to confirm all proof obligations and C-ABI witnesses match.
+- **Verification checks** (`hlc verify-cert`): Recomputes canonical `certificate_sha256`, verifies the Ed25519 signature (if present, or fails if `--require-sig` / `--pubkey` is given without a signature), re-hashes every referenced `.hln` module and `h.lock` on disk to verify `merkle_root_sha256`, hashes the compiled artifact (or `--artifact <bin>`) if present, and replays `ModuleLoader` + `TypeChecker` in full to confirm replayed module counts, canonical paths, SHA-256 digests, proof obligations, and C-ABI witnesses match `source_merkle.modules`.
 
-> **Documented Scope & Limits (`cert_scope_statement`):** Proof certificates certify static type soundness, non-null `T?` flow-narrowing, transitive `@[nogc]` allocation freedom, lexical `with_arena` region non-escape, `match` exhaustiveness, acyclic value types, compile-time `static_assert` witnesses, and target C-ABI layouts discharged by the `hlc` frontend verifier, bound via FIPS 180-4 SHA-256 and optional RFC 8032 Ed25519 signatures to the transitive `.hln` source graph and emitted artifact. They do **not** prove arbitrary functional postconditions or formal verification of backend machine-code generation.
+> **Documented Scope & Limits** (`cert_scope_statement`): Proof certificates certify static type soundness, non-null `T?` flow-narrowing, transitive `@[nogc]` allocation freedom, lexical `with_arena` region non-escape, `match` exhaustiveness, acyclic value types, compile-time `static_assert` witnesses, and target C-ABI layouts discharged by the `hlc` frontend verifier, bound via FIPS 180-4 SHA-256 and optional RFC 8032 Ed25519 signatures to the transitive `.hln` source graph and emitted artifact. They do **not** prove arbitrary functional postconditions or formal verification of backend machine-code generation.
 
 ---
 
 ## 6. Canonical Source Formatter (`hlfmt`)
 
-`tools/hlfmt.hln` (`hlfmt`) formats `.hln` source files according to canonical H style:
+`tools/hlfmt.hln` (`hlfmt`) formats `.hln` and HV `.hlv` source files (including `meta` and `on` policy blocks) according to canonical H style:
 
 ```bash
 # Format to stdout
@@ -197,7 +199,7 @@ hlfmt --check compiler/*.hln std/*.hln
 ### Formatting Rules
 
 - **Indentation:** 2 spaces per block level (`def`, `priv def`, `mut def`, `@[...] def`, `struct`, `union`, `class`, `enum`, `interface`, `if`/`elsif`/`else`, `unless`, `while`, `for`, `do ... end`); bodyless `def` signatures inside `interface` stay unindented.
-- **`match` alignment:** `when` and `else` arms align with their enclosing `match`, while arm bodies indent one level deeper.
+- `match` alignment: `when` and `else` arms align with their enclosing `match`, while arm bodies indent one level deeper.
 - **Multi-line continuation:** Lines starting with `.` or `&.` indent one extra level, trailing `\` continuations indent the next line, and open `( ... )`, `[ ... ]`, or `{ ... }` groups indent inner lines by bracket nesting depth.
 - **String/comment awareness:** Token scanning ignores keywords inside strings, character literals, and `#` comments, preserves single-line closures (`fn(x: I64) -> I64 do x * 2 end`), and rejects unknown `--flags`.
 - **Whitespace hygiene:** Strips trailing whitespace, collapses consecutive blank lines to at most one, and ensures a single trailing newline.
@@ -206,30 +208,30 @@ hlfmt --check compiler/*.hln std/*.hln
 
 ## 7. Package Manager (`hlpkg`)
 
-`tools/hlpkg.hln` (`hlpkg 0.5.1`) manages `h.toml` projects and `h.lock` SHA-256 dependency locks in `$H_PKG_CACHE` using pure H (`std/http`, `std/tls`, `std/hash/sha256`, `std/archive/tar`, and `std/compress/zip`):
+`tools/hlpkg.hln` (`hlpkg 0.5.3`) manages `h.toml` projects and `h.lock` SHA-256 dependency locks in `$H_PKG_CACHE` using pure H (`std/http`, `std/tls`, `std/hash/sha256`, `std/archive/tar`, and `std/compress/zip`):
 
 | Command | Behavior |
 | :--- | :--- |
-| `hlpkg seed [name]` | Creates `h.toml`, `src/main.hln`, and `tests/` |
+| `hlpkg seed [--hv] [name]` | Creates `h.toml`, `src/main.hln` (or `src/main.hlv` with `--hv`), and `tests/` |
 | `hlpkg pin [--dev] [--offline] <hllib \| owner/repo[@tag] \| https://... \| ../path> [--name <alias>]` | Adds an official `hllibs` shorthand, GitHub repo (resolving latest release/tag or `HEAD` when omitted unless `--offline`), URL, or path dependency to `h.toml` and pins its SHA-256 checksum in `h.lock` |
 | `hlpkg sync [--dev] [--locked] [--offline] [dir]` | Downloads missing archives, verifies SHA-256 hashes, and extracts `.tar.gz`/`.tgz`/`.tar`/`.zip` packages into `$H_PKG_CACHE` |
 | `hlpkg update [name] [--tag <tag> \| --rev <sha> \| --latest]` | Refreshes or bumps pinned remote dependencies (`--latest` updates unpatched GitHub deps) and rewrites `h.lock` with rollback on failure |
 | `hlpkg tree [--dev] [--offline] [dir]` | Displays direct and transitive dependencies, `[patch]` overrides, memory tags, and SHA-256 prefixes |
 | `hlpkg verify [--dev] [--strict-memory] [dir]` | Verifies `h.lock` entries, `.hl_ok` cache markers, local path dependencies, and dependency memory requirements offline |
 | `hlpkg memory [--dev] [--strict-memory] [--offline] [dir]` | Audits declared `memory` / `[memory]` contracts across the package and its dependency graph |
-| `hlpkg install <hllib \| owner/repo[@tag] \| https://... \| ./path> [--name <bin>] [--opt <0-3>] [--bin-dir <dir>] [--runtime <obj>] [--locked] [--offline]` | Builds and installs a standalone H CLI binary into `~/.local/bin` (or `$H_BIN_DIR`) |
+| `hlpkg install <hllib \| owner/repo[@tag] \| https://... \| ./path> [--name <bin>] [--opt <0-3>] [--bin-dir <dir>] [--desktop \| --no-desktop] [--runtime <obj>] [--locked] [--offline]` | Builds and installs a standalone H (or HV when `entry` ends in `.hlv`, dispatching to `hvc build`) CLI binary into `~/.local/bin` (or `$H_BIN_DIR`). On Linux/FreeBSD, installs matching `.desktop` entries and `.svg`/`.png` icons under `$XDG_DATA_HOME` (running `update-desktop-database` and `gtk-update-icon-cache` when present), quoting/escaping `Exec=` paths with spaces or special characters while keeping `TryExec=` unquoted; `--desktop` forces registration with `--bin-dir` and `--no-desktop` opts out |
 | `hlpkg drop <name>` | Removes a dependency from `h.toml` and prunes `h.lock` |
-| `-V`, `--version` | Prints `hlpkg 0.5.1` |
+| `-V`, `--version` | Prints `hlpkg 0.5.3` |
 
-### Official `hllibs` Monorepo (31 Packages)
+### Official `hllibs` Monorepo (32 Packages)
 
-[`hlangdev/hllibs`](https://github.com/hlangdev/hllibs) ships 31 H packages (30 Apache-2.0 and `hlgpu` under BSD 3-Clause) that can be pinned as a whole (`hlpkg pin hllibs`), via registered `hlpkg pin <pkg>` shorthands (all 31 packages, including `hlgpu`, `hlflock`, and `hl-nogc-io`/`hl_nogc_io`), or via `subdir = "<pkg>"` in `h.toml`:
+[`hlangdev/hllibs`](https://github.com/hlangdev/hllibs) ships 32 H packages (31 Apache-2.0 and `hlgpu` under BSD 3-Clause) that can be pinned as a whole (`hlpkg pin hllibs`), via `subdir = "<pkg>"` in `h.toml`, or via the 31 built-in `hlpkg pin <pkg>` package shorthands (`hl_prism` can be pinned via `subdir = "hl_prism"` or `hlpkg pin hllibs`):
 
-- **Windowing, Graphics, UI & Audio:** `hlwin` (Wayland, X11, Win32, Cocoa), `hlgpu` (Vulkan 1.1+ compute runtime & SPIR-V 1.3 builder, BSD 3-Clause), `hlgraphics` (2D SDF, FreeType, Vulkan), `hlgui` (immediate-mode widgets), `hlshaders` (SPIR-V PBR/ocean/cloth), `hlflock` (100k-bird CPU/GPU boids demo), `hl_gltf` (glTF 2.0/GLB), `hl_image` (PNG/JPEG/QOI/TGA/BMP/PPM), `hl_audio` (DSP, WAV/QOA/FLAC, spatial audio), `hl_gamepad` (`evdev`/XInput/IOKit)
-- **Games, Math & ML:** `hl_linalg` (`@[nogc]` vectors/matrices/quaternions), `hl_physics` (2D/3D collision, BVH, rigid bodies), `hl_ecs` (generational ECS & scheduler), `hltensor` (quantized GEMV/GEMM, `.safetensors`, BPE)
+- **Windowing, Graphics, UI & Audio:** `hlwin` (Wayland, X11, Win32, Cocoa), `hlgpu` (Vulkan 1.1+ compute runtime & SPIR-V 1.3 builder, BSD 3-Clause), `hlgraphics` (2D SDF, FreeType sans/serif, Vulkan), `hlgui` (immediate-mode widgets, 11 theme presets, `ThemePack` TOML/JSON themes), `hlshaders` (SPIR-V PBR/ocean/cloth), `hlflock` (100k-bird CPU/GPU boids demo), `hl_gltf` (glTF 2.0/GLB), `hl_image` (PNG/JPEG/QOI/TGA/BMP/PPM), `hl_audio` (DSP, WAV/QOA/FLAC/HLAV, spatial audio), `hl_gamepad` (`evdev`/XInput/IOKit), `hl_prism` (82-language repo architecture analyzer with GUI/TUI/HTML/SVG/JSON outputs and optional HV worker)
+- **Games, Math & ML:** `hl_linalg` (`@[nogc]` vectors/matrices/quaternions), `hl_physics` (2D/3D collision, BVH, rigid bodies), `hl_ecs` (generational ECS & scheduler), `hltensor` (quantized GEMV/GEMM, Vulkan `TensorGpu` & decode graph, hybrid Mamba-2/Nemotron-H & Qwen3-MoE, `.safetensors`, BPE)
 - **Networking, Web & Storage:** `hlev` (`epoll`/`kqueue`/IOCP event loop), `hl_web` (HTTP/1.1 router, middleware, SSE), `hl_ws` (RFC 6455 WebSockets), `hl_redis` (RESP2/RESP3 client & pub/sub), `hl_sqlite` (dynamic SQLite3 driver), `hl_nogc_io` (`@[nogc]`/`--no-gc` file I/O, IPv4 sockets & arena parsers)
-- **Concurrency, Crypto & Compression:** `hl_pool` (thread pool, channels, locks, `TaskScope`), `hl_crypto` (SHA-3, Argon2id, BLAKE3, AEAD, X25519, Ed25519), `hl_zip` (HLZ1, LZ4, Zstd), `hl_zbench` (zip/tensor benchmarks)
-- **Formats, CLI & Terminal:** `hl_cli` (flags/subcommands/completions), `hl_tui` (cell-buffer TUI & widgets), `hl_datetime` (RFC 3339 & HTTP dates), `hl_yaml` (YAML parser/emitter), `hl_markdown` (CommonMark/GFM), `hl_xml` (XML 1.0 tokenizer/DOM), `hl_wire` (MessagePack, CBOR, Protobuf)
+- **Concurrency, Crypto & Compression:** `hl_pool` (thread pool, channels, locks, `TaskScope`), `hl_crypto` (SHA-3, Argon2id, BLAKE3, AEAD, X25519, Ed25519, ML-KEM, X-Wing, ML-DSA), `hl_zip` (HLZ1, LZ4, Zstd), `hl_zbench` (zip/tensor benchmarks)
+- **Formats, CLI & Terminal:** `hl_cli` (flags/subcommands/completions), `hl_tui` (cell-buffer TUI, dashboard widgets & charts), `hl_datetime` (RFC 3339, TZif & HTTP dates), `hl_yaml` (YAML parser/emitter), `hl_markdown` (CommonMark/GFM), `hl_xml` (XML 1.0 tokenizer/DOM), `hl_wire` (MessagePack, CBOR, Protobuf)
 
 ---
 
@@ -244,7 +246,7 @@ Diagnostics run the full multi-module typechecker (`TypeChecker.check_modules`) 
 | Method | Behavior |
 | :--- | :--- |
 | `initialize` | Advertises `textDocumentSync: 1` (full sync), `documentSymbolProvider`, `definitionProvider`, `hoverProvider`, `completionProvider` (trigger character `.`), `selectionRangeProvider`, `codeActionProvider`, `executeCommandProvider` (`h.projectionalEdit`), and server info `hl-lsp 0.1.0` |
-| `textDocument/didOpen`, `didChange`, `didClose` | Maintains a canonical-path unsaved overlay map, loads imported modules via `LspLoader` (supporting relative paths, `src/`, `[patch]` paths, cached `h.lock` deps, `std/`, and `$H_HOME/std/`), runs `TypeChecker.check_modules`, and publishes multi-diagnostic semantic/type errors, lexer/parser errors, import-line cross-file failures, and projectional hole warnings via `textDocument/publishDiagnostics` |
+| `textDocument/didOpen`, `didChange`, `didClose` | Maintains a canonical-path unsaved overlay map, loads imported modules via `LspLoader` (supporting relative paths, `src/`, `[patch]` paths, cached `h.lock` deps, `std/`, and `$H_HOME/std/`), runs `TypeChecker.check_modules`, and publishes multi-diagnostic semantic/type errors, lexer/parser errors, import-line cross-file failures, and projectional hole warnings via `textDocument/publishDiagnostics`. For HV `.hlv` documents, runs `hvc check --explain-flow` and publishes compiler errors plus inline `hvc-flow` provenance diagnostics |
 | `textDocument/documentSymbol` | Returns outline symbols for `interface`, `type` aliases, `enum`, `struct`, `union`, `class`, `Type.method`, `const`, module globals, `extern` declarations, and top-level `def` declarations in the open file |
 | `textDocument/definition` | Jumps to declarations (including `type` aliases) across the open document and loaded imported modules (including dot-qualified `alias.sym` and `Type.member` targets) |
 | `textDocument/hover` | Displays formatted Markdown signatures (`@[nogc]`, `mut def`, `type` aliases, generic type parameters & bounds, parameter/field/global/extern types, return types, variants) plus `Memory:` / `Strategy:` / `Allocation:` diagnostics across functions, types, and bindings |
@@ -279,10 +281,10 @@ hlproj edit src/main.hln
 hlproj serve
 ```
 
-- **Projection views (`--mode`):** `source`, `outline`, `tree`, `table`, and `json` (with `--ids` node tags and `--holes` listing).
+- **Projection views** (`--mode`): `source`, `outline`, `tree`, `table`, and `json` (with `--ids` node tags and `--holes` listing).
 - **Typed structural holes:** `__hole_expr__`, `HoleType`, `__hole_stmt__`, and `__hole_pat__` (rendered visually as `⟨?Expr⟩`, `⟨?Type⟩`, `⟨?Stmt⟩`, `⟨?Pattern⟩`). `hlproj check` fails if any syntax error or unresolved hole remains.
-- **Structural ops (`--op`):** `rename`, `fill_hole`, `delete`, `wrap_if`, `wrap_while`, `wrap_arena`, `wrap_match`, `unwrap`, `move_up`, `move_down`, `toggle_priv`, `toggle_mut`, `toggle_nogc`, `insert_before`, `insert_after`, `insert_child`, `extract_let`, `undo`, and `redo`.
-- **Interactive TUI (`hlproj edit`) & RPC (`hlproj serve`):** On POSIX TTYs, `hlproj edit` runs a raw-mode terminal interface with view switching (`1`–`4`), tree navigation (`h`/`j`/`k`/`l`/arrows), hole jumping (`Tab`), and in-place structural edits (`w`, `u`, `r`, `i`, `o`, `a`, `x`, `p`, `g`, `t`, `d`, `z`/`y`, `s`), falling back to a line REPL on non-TTYs or Windows. `hlproj serve` handles `Content-Length` (up to `64 MiB`) and newline-delimited JSON-RPC (`load`, `view`, `apply`, `selectionRanges`, `codeActions`, `holes`, `undo`, `redo`, `shutdown`, `exit`).
+- **Structural ops** (`--op`): `rename`, `fill_hole`, `delete`, `wrap_if`, `wrap_while`, `wrap_arena`, `wrap_match`, `unwrap`, `move_up`, `move_down`, `toggle_priv`, `toggle_mut`, `toggle_nogc`, `insert_before`, `insert_after`, `insert_child`, `extract_let`, `undo`, and `redo`.
+- **Interactive TUI** (`hlproj edit`) & **RPC** (`hlproj serve`): On POSIX TTYs, `hlproj edit` runs a raw-mode terminal interface with view switching (`1`–`4`), tree navigation (`h`/`j`/`k`/`l`/arrows), hole jumping (`Tab`), and in-place structural edits (`w`, `u`, `r`, `i`, `o`, `a`, `x`, `p`, `g`, `t`, `d`, `z`/`y`, `s`), falling back to a line REPL on non-TTYs or Windows. `hlproj serve` handles `Content-Length` (up to `64 MiB`) and newline-delimited JSON-RPC (`load`, `view`, `apply`, `selectionRanges`, `codeActions`, `holes`, `undo`, `redo`, `shutdown`, `exit`).
 
 ---
 
@@ -348,14 +350,14 @@ See [Foreign Interop](Foreign-Interop) for details on both generators.
 
 ## 12. Makefile Targets & LLVM Detection
 
-`scripts/bootstrap.sh` probes `llvm-config-23` down through `llvm-config-14`, then `llvm-config` (or builds with `NO_LLVM=1` / `--no-llvm` using `bootstrap/hlc_seed_nollvm.c` and C backend mode when LLVM is absent or disabled). This tree is developed with LLVM 22–23.
+`scripts/bootstrap.sh` probes `llvm-config-23` down through `llvm-config-14`, then `llvm-config` (or builds with `NO_LLVM=1` / `--no-llvm` using `bootstrap/hlc_seed_nollvm.c.gz` and C backend mode when LLVM is absent or disabled). This tree is developed with LLVM 22–23.
 
 | Command | What it does |
 | :--- | :--- |
-| `make bootstrap` | Compiles `bootstrap/hlc_seed.c` (or `bootstrap/hlc_seed_nollvm.c` under `NO_LLVM=1`), builds `build/bin/hlc` and the tools, and checks the fixed point and the C snapshot |
+| `make bootstrap` | Decompresses and compiles `bootstrap/hlc_seed.c.gz` (or `bootstrap/hlc_seed_nollvm.c.gz` under `NO_LLVM=1`), builds `build/bin/hlc` and the tools, and checks the fixed point and the C snapshot |
 | `make test` | Runs `scripts/test-all.sh`: H tests, examples, spec checks, and interop |
 | `make self` | Rebuilds from an existing `build/bin/hlc` |
-| `make snapshot` | Regenerates `bootstrap/hlc_seed.c` and `bootstrap/hlc_seed_nollvm.c` with `hlc --emit-c` |
+| `make snapshot` | Regenerates `bootstrap/hlc_seed.c.gz` and `bootstrap/hlc_seed_nollvm.c.gz` with `hlc --emit-c` and `gzip -n -9` |
 | `make windows` | Cross-builds Windows executables with MinGW |
 | `make sbom` | Runs `scripts/generate-sbom.sh` to emit CycloneDX 1.5 and SPDX 2.3 JSON SBOMs under `build/sbom/` |
 | `make install` | Runs `scripts/install.sh` |

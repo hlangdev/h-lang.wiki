@@ -1,8 +1,8 @@
 # Getting Started
 
-This guide covers installing prebuilt **H** toolchains (current release: `0.5.1`), building from source, running verification suites, and configuring projects with `h.toml`, `h.lock`, and `hlpkg`. To try H without installing anything locally, use the browser playground at [h-lang.dev/playground/](https://h-lang.dev/playground/).
+This guide covers installing prebuilt **H** toolchains (current release: `0.5.3`), building from source, running verification suites, and configuring projects with `h.toml`, `h.lock`, and `hlpkg`. To try H without installing anything locally, use the browser playground at [h-lang.dev/playground/](https://h-lang.dev/playground/).
 
-Release archives are built and smoke-tested in GitHub Actions for **Linux (`x86_64`, `aarch64`)**, **macOS (`arm64` Apple Silicon)**, **FreeBSD (`x86_64`)**, and **Windows (`x86_64`)**. CI verifies **Linux `x86_64`** and **Windows `x86_64`** (`cl.exe` / `link.exe`), while `make test` also runs **Linux `aarch64`** execution under `qemu-aarch64` when available and emits native objects for `armv7a-linux-gnueabihf`, `arm-none-eabi`, `i686-linux-gnu`, `i686-pc-windows-msvc`, and `aarch64-pc-windows-msvc` (native ARM32 and Windows ARM64 execution are not run in CI).
+Release archives are built and smoke-tested in GitHub Actions for **Linux** (`x86_64`, `aarch64`), **macOS** (`arm64`, Apple Silicon), **FreeBSD** (`x86_64`), and **Windows** (`x86_64`). CI verifies **Linux** `x86_64`, **macOS** `arm64`, and **Windows** `x86_64` (`cl.exe` / `link.exe`), while `make test` also runs **Linux** `aarch64` execution under `qemu-aarch64` when available and emits native objects for `wasm32-unknown-unknown` (freestanding `.wasm` modules linked via `wasm-ld`), `armv7a-linux-gnueabihf`, `arm-none-eabi`, `i686-linux-gnu`, `i686-pc-windows-msvc`, and `aarch64-pc-windows-msvc` (native ARM32 and Windows ARM64 execution are not run in CI).
 
 ## Installing a Prebuilt Release
 
@@ -14,7 +14,7 @@ curl -fsSL https://h-lang.dev/install.sh | sh
 
 The installer accepts `--version <tag>` and `--prefix <dir>` (default `$HOME/.local`) and unpacks `bin/` (`hlc`, `hlfmt`, `hl-lsp`, `hlproj`, `hlpkg`, `hl-bindgen-cpp`, `hl-bindgen-v`, `hlcheck`, `hlrun`), `share/h/` (`std/` and runtime archives), and `share/man/` (UNIX man pages).
 
-On **Windows (`x86_64`)**, install with PowerShell (downloads the latest `.zip`, verifies SHA-256 against `SHA256SUMS.txt`, extracts into `%LOCALAPPDATA%\h`, and adds `bin\` to your user `PATH`):
+On **Windows** (`x86_64`), install with PowerShell (downloads the latest `.zip`, verifies SHA-256 against `SHA256SUMS.txt`, extracts into `%LOCALAPPDATA%\h`, and adds `bin\` to your user `PATH`):
 
 ```powershell
 irm https://h-lang.dev/install.ps1 | iex
@@ -22,7 +22,32 @@ irm https://h-lang.dev/install.ps1 | iex
 
 Or extract `h-<version>-windows-x86_64.zip` manually anywhere and add its `bin\` directory to `PATH` (`hlc.exe` bundles `LLVM-C.dll` and resolves `share\h\` relative to itself). Linking compiled Windows executables requires Visual Studio Build Tools (**Desktop development with C++**, providing `link.exe` and Windows SDK libraries) or MinGW-w64 (`--linker gnu`). Windows release binaries are not Authenticode code-signed yet, so Windows Defender SmartScreen or antivirus scanners may display an unrecognized-app warning on first run; verify checksums with `SHA256SUMS.txt` before running.
 
-Prebuilt `.tar.gz` and Windows `x86_64` `.zip` archives (bundling `LLVM-C.dll`, `libhl_runtime_win.lib`, and `libhl_runtime_nogc_win.lib`) are published on [GitHub Releases](https://github.com/hlangdev/h-lang/releases).
+### Package Managers
+
+**Ubuntu PPA** (`x86_64`):
+
+```bash
+sudo add-apt-repository ppa:hlanguage/ppa
+sudo apt update
+sudo apt install h-lang
+```
+
+**Homebrew** (Linux and macOS):
+
+```bash
+brew tap hlangdev/hlang
+brew install hlangdev/hlang/h-lang
+```
+
+**FreeBSD Ports** (`x86_64`, `aarch64`, `lang/h`, pending commit in [PR 302037](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=302037)):
+
+```bash
+pkg install lang/h
+# or from the ports tree:
+make -C /usr/ports/lang/h install clean
+```
+
+Prebuilt `.tar.gz` and Windows `x86_64` `.zip` archives (bundling `LLVM-C.dll`, `libhl_runtime_win.lib`, and `libhl_runtime_nogc_win.lib`) are published on [GitHub Releases](https://github.com/hlangdev/h-lang/releases). Release archives and checksums include CycloneDX 1.5 (`.cdx.json`) and SPDX 2.3 (`.spdx.json`) SBOMs (`make sbom` generates them locally).
 
 ## Building from Source
 
@@ -30,7 +55,7 @@ Prebuilt `.tar.gz` and Windows `x86_64` `.zip` archives (bundling `LLVM-C.dll`, 
 
 #### Core Toolchain
 
-- **GCC or Clang** (C11): compiles `bootstrap/hlc_seed.c` (or `bootstrap/hlc_seed_nollvm.c`) and links object files emitted by `hlc`. (`scripts/bootstrap.sh` defaults to `gcc` on Linux and `clang` on macOS and FreeBSD.)
+- **GCC or Clang** (C11): compiles the decompressed `bootstrap/hlc_seed.c.gz` (or `bootstrap/hlc_seed_nollvm.c.gz`) snapshot and links object files emitted by `hlc`. (`scripts/bootstrap.sh` defaults to `gcc` on Linux and `clang` on macOS and FreeBSD.)
 - **LLVM 14 or newer (optional)** (`llvm-config` and shared `libLLVM`, or `LLVM-C.dll` on Windows): used by the default LLVM backend for optimization passes (`LLVMRunPasses`), object emission, and `-g` DWARF debug info. `scripts/bootstrap.sh` probes `llvm-config-23` down through `llvm-config-14`, then `llvm-config` (plus Homebrew/FreeBSD prefix paths), enabling opaque pointers via `LLVMContextSetOpaquePointers` on LLVM 14 and falling back to `LLVMDIBuilderInsertDeclareAtEnd` for LLVM 14–18. This tree is developed with LLVM 22–23. When `llvm-config` is absent or `NO_LLVM=1` / `--no-llvm` is passed, `scripts/bootstrap.sh` falls back to the zero-LLVM C backend (`--backend c`).
 - **pthread**, **libm**, and **libdl** (provided by standard system toolchains). On FreeBSD, invoke the `Makefile` with `gmake`.
 
@@ -40,8 +65,9 @@ Boehm `libgc` is not used. The collector is written in H (`runtime/hl_gc.hln`).
 
 Only required when building or running the corresponding interop examples or projects:
 
-- **C++ (`g++` with C++17 & `libstdc++`, or MSVC `cl.exe` on Windows):** compiles `hl-bindgen-cpp` shims (`examples/cpp_interop/`, `examples/cpp_real_header/`)
-- **V (`v` 0.5+, tested with 0.5.3):** compiles and runs V shared libraries and `examples/v_interop/` (`hl-bindgen-v` itself runs without `v` installed)
+- **C++** (`g++` with C++17 & `libstdc++`, or MSVC `cl.exe` on Windows): compiles `hl-bindgen-cpp` shims (`examples/cpp_interop/`, `examples/cpp_real_header/`)
+- **V** (`v` 0.5+, tested with 0.5.3): compiles and runs V shared libraries and `examples/v_interop/` (`hl-bindgen-v` itself runs without `v` installed)
+- **WebAssembly** (`wasm-ld` from `lld`): links freestanding `wasm32-unknown-unknown` `.wasm` modules (`hlc --target wasm32-unknown-unknown mod.hln -o mod.wasm`; implies `--no-gc --freestanding` and rejects `hlc run`)
 
 ### Full Bootstrap & Verification
 
@@ -54,10 +80,10 @@ make test
 
 `make bootstrap` runs `scripts/bootstrap.sh`, which performs five steps when LLVM is present:
 
-1. Compiles `bootstrap/hlc_seed.c` with the C bootstrap runtime into `build/seed/hlc-seed`.
+1. Decompresses `bootstrap/hlc_seed.c.gz` and compiles it with the C bootstrap runtime into `build/seed/hlc-seed`.
 2. Uses `hlc-seed` to compile `runtime/hl_gc.hln` and `runtime/hl_runtime.hln`, and compiles `runtime/hl_os.c`, `runtime/hl_tls.c`, `runtime/hl_ffi.c`, and `runtime/hl_nogc_rt.c` with `$CC`, archiving `build/lib/libhl_runtime_h.o` and `build/lib/libhl_runtime_nogc.a`.
 3. Uses `hlc-seed` to compile `compiler/` into `build/bin/hlc`.
-4. Compiles `compiler/` twice more to verify fixed-point reproducibility (`hlc` == `hlc2` == `hlc3` on Linux/FreeBSD, or matching compiler `.o` object files on macOS where ad-hoc Mach-O code signatures embed output paths) and checks that `hlc --emit-c compiler/` matches `bootstrap/hlc_seed.c`.
+4. Compiles `compiler/` twice more to verify fixed-point reproducibility (`hlc` == `hlc2` == `hlc3` on Linux/FreeBSD, or matching compiler `.o` object files on macOS where ad-hoc Mach-O code signatures embed output paths) and checks that `hlc --emit-c compiler/` matches the decompressed `bootstrap/hlc_seed.c.gz`.
 5. Builds `hlfmt`, `hl-lsp`, `hlproj`, `hlpkg`, `hl-bindgen-cpp`, `hl-bindgen-v`, `hlcheck`, and `hlrun` in `build/bin/`, verifying none link `libgc` and none of the tools/apps link `libLLVM`.
 
 To build `hlc` without LLVM (C backend, compiler bootstrap subset only):
@@ -66,7 +92,7 @@ To build `hlc` without LLVM (C backend, compiler bootstrap subset only):
 NO_LLVM=1 ./scripts/bootstrap.sh
 ```
 
-This compiles `bootstrap/hlc_seed_nollvm.c` and verifies `hlc` == `hlc2` and `bootstrap/hlc_seed_nollvm.c` reproducibility with zero `libLLVM` and zero `libgc`.
+This decompresses and compiles `bootstrap/hlc_seed_nollvm.c.gz` and verifies fixed-point and `bootstrap/hlc_seed_nollvm.c.gz` reproducibility with zero `libLLVM` and zero `libgc`.
 
 `make test` runs `scripts/test-all.sh`: snapshot reproducibility, shared-library audits, pure-H unit/runtime suites, examples, `hlcheck`/`hlrun`, negative `SPEC.md` checks, multi-module visibility, C/C++/V interop, systems ABI and `--no-gc`/`--freestanding` checks, TLS client and `hlpkg`/`hl-lsp` checks, ARM/x86 cross-compilation (`qemu-aarch64` when installed), and `NO_LLVM=1` C backend checks.
 
@@ -147,6 +173,18 @@ hlc examples/modules/ -o modules_demo
 
 When given a directory path, `hlc` checks for `<dir>/h.toml` first and otherwise resolves `<dir>/main.hln`.
 
+Compile a freestanding WebAssembly module (requires `wasm-ld`, implicitly enables `--no-gc --freestanding`, and exports `@[export]` functions via `wasm-export-name`):
+
+```bash
+hlc --target wasm32-unknown-unknown mod.hln -o mod.wasm
+```
+
+Start the built-in compiler MCP server over stdio (read-only static/compile tools confined to a directory; see [Tooling and LSP](Tooling-and-LSP#4-built-in-compiler-mcp-server-hlc---mcp)):
+
+```bash
+hlc --mcp --mcp-root .
+```
+
 ## Running Native Unit Tests
 
 The `hlc test` subcommand discovers `*_test.hln` files in a directory (or compiles a single `.hln` test file), collects every zero-parameter non-generic function starting with `test_` matching active `@[cfg(...)]` rules, generates a temporary harness importing `std/test`, compiles and runs it, and reports per-test pass/fail status.
@@ -216,7 +254,7 @@ mylib = "../mylib"
 Manage projects and dependencies with `hlpkg`:
 
 ```bash
-# Scaffold h.toml, src/main.hln, and tests/ in my_app/
+# Scaffold h.toml, src/main.hln (or src/main.hlv with --hv), and tests/ in my_app/
 hlpkg seed my_app
 
 # Pin an official hllib shorthand, GitHub repo (latest release/tag/HEAD unless --offline), archive URL, or local directory (--dev for test-only)
@@ -241,7 +279,8 @@ hlpkg verify --strict-memory
 hlpkg memory
 hlpkg memory --strict-memory
 
-# Build and install a standalone binary CLI into ~/.local/bin (or H_BIN_DIR)
+# Build and install a standalone H (or .hlv via hvc build) CLI binary into ~/.local/bin (or H_BIN_DIR)
+# On Linux/FreeBSD, pass --desktop or --no-desktop to control desktop launcher registration
 hlpkg install owner/repo@v0.1.0
 
 # Remove a dependency from h.toml and h.lock
